@@ -263,7 +263,8 @@ public class DashboardController {
         }
         model.addAttribute("path", path);
         model.addAttribute("fileName", target.getFileName().toString());
-        if (target.getFileName().toString().toLowerCase().endsWith(".csv")) {
+        String lower = target.getFileName().toString().toLowerCase();
+        if (lower.endsWith(".csv")) {
             List<Map<String, String>> rows = analysisService.readCsv(target);
             List<String> headers = rows.isEmpty() ? List.of() : List.copyOf(rows.get(0).keySet());
             model.addAttribute("headers", headers);
@@ -272,9 +273,23 @@ public class DashboardController {
         } else {
             model.addAttribute("headers", List.of());
             model.addAttribute("rows", List.of());
-            model.addAttribute("raw", Files.readString(target));
+            model.addAttribute("raw", readTextSafely(target));
         }
         return "view";
+    }
+
+    private String readTextSafely(Path target) throws IOException {
+        String lower = target.getFileName().toString().toLowerCase();
+        if (lower.endsWith(".pdf")) {
+            return "[PDF-Datei] Binärdatei kann hier nicht als Text angezeigt werden. Größe: " + Files.size(target) + " Bytes.";
+        }
+        byte[] bytes = Files.readAllBytes(target);
+        // try UTF-8 first, fall back to ISO-8859-1 for legacy files
+        try {
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
     }
 
     @GetMapping("/backup.zip")
