@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="de" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inffin Finance - Auswertung</title>
+    <link rel="stylesheet" href="/app.css">
+    <style>
+        .filter-box { background:#fff; border-radius:8px; padding:16px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,0.08); }
+        .filter-row { display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin-bottom:10px; }
+        .filter-row label { display:flex; flex-direction:column; font-size:0.9em; color:#444; }
+        .filter-row input { padding:8px; border:1px solid #ccc; border-radius:6px; }
+        .btn-link { display:inline-block; padding:8px 12px; border-radius:6px; background:#eef2f7; color:#1f3b57; text-decoration:none; margin:2px 4px 2px 0; border:1px solid #d7dde5; }
+        .btn-link.active { background:#1f6feb; color:#fff; border-color:#1f6feb; }
+        .month-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+        .section-title { margin-top:12px; margin-bottom:6px; font-weight:bold; }
+    </style>
+</head>
+<body>
+<header>
+    <div><strong>Inffin Finance</strong></div>
+    <nav style="margin-top:8px;">
+        <a href="/">Übersicht</a>
+        <a href="/stage?name=input">Input</a>
+        <a href="/stage?name=sorted">Sorted</a>
+        <a href="/stage?name=converted">Converted</a>
+        <a href="/stage?name=interpreted">Interpreted</a>
+        <a href="/analysis">Auswertung</a>
+        <a href="/mappings">Mappings</a>
+    </nav>
+</header>
+<main>
+    <h2>Auswertung</h2>
+    <div th:if="${message}" class="msg" th:text="${message}"></div>
+
+    <div class="filter-box">
+        <div><strong>Aktiver Betrachtungszeitraum:</strong> <span th:text="${periodLabel}"></span></div>
+        <div class="small muted" style="margin-top:4px;">Umsatz-/Bewegungskennzahlen und Buchungsliste werden nach diesem Zeitraum gefiltert. Depot-Bestände sind stichtagsbezogen.</div>
+
+        <div class="section-title">Freier Zeitraum</div>
+        <form method="get" action="/analysis" class="filter-row">
+            <input type="hidden" name="preset" value="custom"/>
+            <label>Von <input type="date" name="from" th:value="${from}"></label>
+            <label>Bis <input type="date" name="to" th:value="${to}"></label>
+            <div><button type="submit">Anwenden</button></div>
+        </form>
+
+        <div class="section-title">Schnellauswahl</div>
+        <div>
+            <a class="btn-link" th:classappend="${preset == 'current_year'} ? ' active' : ''"
+               th:href="@{/analysis(preset='current_year')}" th:text="'Aktuelles Kalenderjahr (' + ${currentYear} + ')'"></a>
+            <a class="btn-link" th:classappend="${preset == 'gesamt'} ? ' active' : ''"
+               th:href="@{/analysis(preset='gesamt')}">Gesamt</a>
+        </div>
+
+        <div class="section-title">Vorjahre (jeweils Jahresübersicht)</div>
+        <div>
+            <a class="btn-link" th:each="y : ${yearOptions}"
+               th:classappend="${preset == 'year' and from == y.from and to == y.to} ? ' active' : ''"
+               th:href="@{/analysis(preset='year',year=${y.key},from=${y.from},to=${y.to})}"
+               th:text="${y.label}"></a>
+        </div>
+
+        <div class="section-title">Letzte 12 Monate (jeder Monat separat, Klickliste)</div>
+        <div class="month-list">
+            <a class="btn-link" th:each="m : ${monthOptions}"
+               th:classappend="${preset == 'month' and from == m.from and to == m.to} ? ' active' : ''"
+               th:href="@{/analysis(preset='month',month=${m.key},from=${m.from},to=${m.to})}"
+               th:text="${m.label}"></a>
+        </div>
+    </div>
+
+    <div class="actions">
+        <label><input type="checkbox" id="hideSum" onclick="toggleSum()"> Gesamtvermögen ausblenden (Datenschutz)</label>
+        <a class="btn-link" th:href="@{/export/bookings.csv(preset=${preset},from=${from},to=${to})}">Buchungen als CSV exportieren (gefiltert)</a>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+        <h3>Diagramme (lokal, ohne externe Assets)</h3>
+        <p class="small muted">Visualisierung basiert auf den lokal interpretierten Daten im gewählten Zeitraum. Depot-Bestände sind stichtagsbezogen.</p>
+        <div class="row">
+            <div style="flex:2 1 520px; min-width:320px;">
+                <h4 style="margin:8px 0;">Cashflow pro Monat</h4>
+                <div class="chart-wrap" th:utext="${cashflowChartSvg}"></div>
+            </div>
+            <div style="flex:1 1 420px; min-width:320px;">
+                <h4 style="margin:8px 0;">Top-Ausgaben-Kategorien</h4>
+                <div class="chart-wrap" th:utext="${cashflowChartSvg}"></div>
+            </div>
+        </div>
+        <div id="wealthChartBlock" style="margin-top:12px;">
+            <h4 style="margin:8px 0;">Vermögensentwicklung (Näherung)</h4>
+            <div class="chart-wrap" th:utext="${cashflowChartSvg}"></div>
+        </div>
+    </div>
+
+    <div class="cards">
+        <div class="card">
+            <div class="muted">Einnahmen (gefiltert)</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.income, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+        </div>
+        <div class="card">
+            <div class="muted">Ausgaben (gefiltert)</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.expenses, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+        </div>
+        <div class="card">
+            <div class="muted">Netto-Cashflow (gefiltert)</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.netCashflow, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+        </div>
+        <div class="card">
+            <div class="muted">Kapitalerträge (gefiltert)</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.interest, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+        </div>
+        <div class="card">
+            <div class="muted">Depotwert (Bestände, Stichtag)</div>
+            <div><strong id="depotValue" th:text="${#numbers.formatDecimal(summary.depotValue, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+        </div>
+        <div class="card">
+            <div class="muted">Ø Monatsnetto (letzte 12 Monate, Referenz)</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.avgMonthlyNet, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+        </div>
+        <div class="card">
+            <div class="muted">Prognose 12 Monate (Cashflow, Referenz)</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.projection12Months, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+            <div class="small muted">Methode: gleitender Durchschnitt der letzten 12 Monate × 12. Keine Depotkurs-Prognose.</div>
+        </div>
+        <div class="card">
+            <div class="muted">Gesamtvermögen (vereinfachte Anzeige)</div>
+            <div><strong id="totalValue" th:text="${#numbers.formatDecimal(summary.depotValue + summary.netCashflow, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+            <div class="small muted">Hinweis MVP: Depotwert (Stichtag) + Netto-Cashflow im gewählten Zeitraum.</div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="card">
+            <h3>Ausgaben nach Kategorie (Top)</h3>
+            <table>
+                <thead><tr><th>Kategorie</th><th class="num">Betrag</th></tr></thead>
+                <tbody>
+                <tr th:each="e : ${summary.topCategories}">
+                    <td th:text="${e.key}"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(e.value, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(summary.topCategories)}"><td colspan="2" class="muted">Keine Daten.</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="card">
+            <h3>Ausgaben nach Gegenpartei (Top)</h3>
+            <table>
+                <thead><tr><th>Gegenpartei</th><th class="num">Betrag</th></tr></thead>
+                <tbody>
+                <tr th:each="e : ${summary.topParties}">
+                    <td th:text="${e.key}"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(e.value, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(summary.topParties)}"><td colspan="2" class="muted">Keine Daten.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+        <h3>Zinsen / Rendite nach Konto</h3>
+        <p class="small muted">Effektiver Zinssatz p. a. wird näherungsweise aus Zinsgutschriften und durchschnittlichem erkanntem Saldo im gewählten Zeitraum berechnet (annualisiert bei kurzen Zeiträumen). Für Tagesgeld/Festgeld wird ein gewichteter Durchschnitt angezeigt.</p>
+        <div class="small" style="margin-bottom:8px;">
+            <strong>Gewichteter Durchschnitt (Tagesgeld/Festgeld):</strong>
+            <span th:text="${interestOverview.weightedAvgRatePa != null ? #numbers.formatDecimal(interestOverview.weightedAvgRatePa, 1, 'POINT', 2, 'COMMA') + ' % p.a.' : 'n/a'}"></span>
+            &nbsp;|&nbsp;
+            <strong>Zinsertrag gesamt (Tagesgeld/Festgeld, Zeitraum):</strong>
+            <span th:text="${#numbers.formatDecimal(interestOverview.totalInterest, 1, 'POINT', 2, 'COMMA')} + ' €'"></span>
+        </div>
+        <table>
+            <thead><tr><th>Bank</th><th>Typ</th><th>IBAN</th><th>Inhaber</th><th class="num">Zinsertrag</th><th class="num">Ø Saldo</th><th class="num">Eff. Zinssatz p. a.</th><th>Hinweis</th></tr></thead>
+            <tbody>
+            <tr th:each="a : ${interests}">
+                <td th:text="${a.bank}"></td>
+                <td th:text="${a.type}"></td>
+                <td th:text="${a.iban}"></td>
+                <td th:text="${a.holder}"></td>
+                <td class="num" th:text="${#numbers.formatDecimal(a.interest, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                <td class="num" th:text="${#numbers.formatDecimal(a.avgBalance, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                <td class="num" th:text="${a.ratePa != null ? #numbers.formatDecimal(a.ratePa, 1, 'POINT', 2, 'COMMA') + ' %' : 'n/a'}"></td>
+                <td>
+                    <span class="warn" th:if="${(a.type == 'Tagesgeld' or a.type == 'Festgeld') and (a.ratePa == null or (interestOverview.weightedAvgRatePa != null and a.ratePa < interestOverview.weightedAvgRatePa) or (interestOverview.weightedAvgRatePa == null and a.ratePa != null and a.ratePa < 1.0))}">Optimierungspotenzial</span>
+                    <span class="good" th:if="${(a.type == 'Tagesgeld' or a.type == 'Festgeld') and a.ratePa != null and (interestOverview.weightedAvgRatePa == null or a.ratePa >= interestOverview.weightedAvgRatePa)}">OK</span>
+                    <span class="small muted" th:if="${a.type != 'Tagesgeld' and a.type != 'Festgeld'}">-</span>
+                </td>
+            </tr>
+            <tr th:if="${#lists.isEmpty(interests)}"><td colspan="8" class="muted">Keine Daten.</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+        <h3>Konto-Prognose (12 Monate, je Konto)</h3>
+        <p class="small muted">Transparente Näherung: Zinssatz/Rendite aus lokalen Buchungen (Zins/Dividende) und Bestandsdaten; keine Kursprognose für Depots.</p>
+        <div class="scroll">
+            <table>
+                <thead><tr><th>Bank</th><th>Typ</th><th>IBAN</th><th class="num">Letzter Saldo</th><th class="num">Zinsertrag</th><th class="num">Satz p.a.</th><th class="num">Ø Monatsnetto</th><th class="num">Prognose 12M</th><th>Quelle</th><th>Override (Satz % p.a.)</th><th>Annahme</th></tr></thead>
+                <tbody>
+                <tr th:each="f : ${forecasts}">
+                    <td th:text="${f.bank}"></td>
+                    <td th:text="${f.type}"></td>
+                    <td th:text="${f.iban}"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(f.lastSaldo, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(f.interest, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(f.ratePa, 1, 'POINT', 2, 'COMMA')} + ' %'"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(f.avgMonthlyNet, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                    <td class="num" th:text="${#numbers.formatDecimal(f.forecast12Months, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
+                    <td th:text="${f.source}"></td>
+                    <td>
+                        <form method="post" action="/overrides/rate" style="display:flex; gap:6px; align-items:center;">
+                            <input type="hidden" name="iban" th:value="${f.iban}">
+                            <input type="hidden" name="returnTo" value="/analysis">
+                            <input type="text" name="ratePa" th:value="${f.source == 'manuell' ? #numbers.formatDecimal(f.ratePa,1,'POINT',2,'POINT') : ''}" placeholder="z.B. 2.50" style="width:90px; padding:6px;">
+                            <button type="submit" style="padding:6px 8px;">Speichern</button>
+                        </form>
+                        <div class="small muted">Leer = Override entfernen</div>
+                    </td>
+                    <td class="small" th:text="${f.assumption}"></td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(forecasts)}"><td colspan="11" class="muted">Keine Daten.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+        <h3>Zinssatz-Historie (manuell, gültigkeitsbasiert)</h3>
+        <p class="small muted">Zinssätze sind nur manuell pflegbar (nicht aus Kontoauszügen erkennbar). Für rückwirkende Auswertungen werden Gültigkeitszeiträume verwendet.</p>
+        <form method="post" action="/overrides/rate-history/add" class="filter-row" style="margin-bottom:12px;">
+            <label>IBAN <input type="text" name="iban" placeholder="DE..." required></label>
+            <label>Gültig von <input type="date" name="from" required></label>
+            <label>Gültig bis (leer = offen) <input type="date" name="to"></label>
+            <label>Zinssatz % p.a. <input type="text" name="ratePa" placeholder="z.B. 2,50" required></label>
+            <div><button type="submit">Zeitraum speichern</button></div>
+        </form>
+        <div th:each="entry : ${rateHistories}">
+            <details style="margin-bottom:8px;">
+                <summary><strong th:text="${entry.key}"></strong> <span class="muted small">(Historie anzeigen)</span></summary>
+                <table style="margin-top:8px;">
+                    <thead><tr><th>Gültig von</th><th>Gültig bis</th><th class="num">Zinssatz % p.a.</th><th>Quelle</th><th>Aktion</th></tr></thead>
+                    <tbody>
+                    <tr th:each="r : ${entry.value}">
+                        <td th:text="${r.from}"></td>
+                        <td th:text="${r.to != null ? r.to : 'offen'}"></td>
+                        <td class="num" th:text="${#numbers.formatDecimal(r.ratePa,1,'POINT',2,'COMMA')} + ' %'"></td>
+                        <td th:text="${r.source}"></td>
+                        <td>
+                            <form method="post" action="/overrides/rate-history/delete" style="display:inline;">
+                                <input type="hidden" name="iban" th:value="${entry.key}">
+                                <input type="hidden" name="from" th:value="${r.from}">
+                                <input type="hidden" name="to" th:value="${r.to}">
+                                <input type="hidden" name="ratePa" th:value="${r.ratePa}">
+                                <button type="submit" class="secondary" style="padding:4px 8px;">Löschen</button>
+                            </form>
+                        </td>
+                    </tr>
+                    <tr th:if="${#lists.isEmpty(entry.value)}"><td colspan="5" class="muted">Keine manuellen Zinssätze hinterlegt.</td></tr>
+                    </tbody>
+                </table>
+            </details>
+        </div>
+        <div th:if="${#maps.isEmpty(rateHistories)}" class="muted">Keine Konten vorhanden.</div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+        <h3>Manuelle Buchungs-Korrektur (Override)</h3>
+        <p class="small muted">Korrektur per <code>datensatz_id</code> (aus Converted/Interpreted-Tabelle kopieren). Nach Speichern Rebuild/Neuinterpretation ausführen.</p>
+        <form method="post" action="/overrides/booking" class="filter-row">
+            <label>Datensatz-ID <input type="text" name="datensatzId" required style="min-width:320px;"></label>
+            <label>Kategorie <input type="text" name="kategorieHaupt" placeholder="z.B. Lebensmittel"></label>
+            <label>Gegenpartei normalisiert <input type="text" name="gegenpartei" placeholder="z.B. ALDI"></label>
+            <div><button type="submit">Override speichern</button></div>
+        </form>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+        <h3>LLM-Analyse (lokal, Ollama)</h3>
+        <p class="small muted">Datenbasis: aktuell gewählter Zeitraum. Es werden nur lokal berechnete Daten an die lokale Ollama-Instanz gesendet.</p>
+        <form method="post" action="/analysis/ask">
+            <input type="hidden" name="preset" th:value="${preset}">
+            <input type="hidden" name="from" th:value="${from}">
+            <input type="hidden" name="to" th:value="${to}">
+            <div style="margin-bottom:8px;">
+                <textarea name="questionText" rows="4" style="width:100%; padding:8px;" placeholder="Freie Frage zur Finanzoptimierung..." th:text="${llmQuestion}"></textarea>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <button type="submit" name="question" value="">Frage stellen</button>
+                <button type="submit" name="question" value="Identifiziere Auffälligkeiten in den Buchungen dieses Zeitraums: ungewöhnliche Abbuchungen, Dubletten, neue/ungewöhnliche Händler, starke Abweichungen, auffällige Gebühren. Nenne konkrete Buchungen.">Auffälligkeiten identifizieren</button>
+                <button type="submit" name="question" value="Gib konkrete Empfehlungen zur Finanzoptimierung basierend auf diesen Daten: Einsparpotenziale bei wiederkehrenden Ausgaben/Abos/Versorgern, Kostenmuster, Rücklagenhinweise. Nenne nachvollziehbare Gründe.">Empfehlungen zur Finanzoptimierung</button>
+                <button type="submit" name="question" value="Prüfe Zinsen und Renditen: Welche Tagesgeld/Festgeld-Konten bringen am wenigsten? Wo ist Optimierungspotenzial? Wie wirken sich die Zinsen auf die 12-Monats-Prognose aus?">Zins- und Rendite-Check</button>
+            </div>
+        </form>
+        <div th:if="${llmAnswer != null}" class="card" style="background:#fafafa;">
+            <h4>Antwort</h4>
+            <pre style="white-space:pre-wrap; margin:0;" th:text="${llmAnswer}"></pre>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+        <h3>Interpretierte Buchungen (Auszug, gefiltert)</h3>
+        <div class="scroll">
+            <table>
+                <thead>
+                <tr>
+                    <th>Datum</th><th>Bank</th><th>Typ</th><th>Beschreibung</th><th>Gegenpartei</th><th>Kategorie</th><th>Buchungstyp</th><th class="num">Betrag</th><th>Quelle</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr th:each="b : ${bookings}">
+                    <td th:text="${b['buchungsdatum']}"></td>
+                    <td th:text="${b['bank']}"></td>
+                    <td th:text="${b['kontotyp']}"></td>
+                    <td th:text="${b['beschreibung_raw']}"></td>
+                    <td th:text="${b['gegenpartei_normalisiert']}"></td>
+                    <td th:text="${b['kategorie_haupt']}"></td>
+                    <td th:text="${b['buchungstyp']}"></td>
+                    <td class="num" th:text="${(b['betrag_vorzeichen'] == '-' ? '-' : '') + #numbers.formatDecimal(T(java.lang.Double).parseDouble(b['betrag_abs'] != null and !b['betrag_abs'].isEmpty() ? b['betrag_abs'] : '0'), 1, 'POINT', 2, 'COMMA') + ' €'}"></td>
+                    <td th:text="${b['klassifikation_quelle']}"></td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(bookings)}"><td colspan="9" class="muted">Keine Buchungen im gewählten Zeitraum.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</main>
+<script>
+function toggleSum() {
+  const hide = document.getElementById('hideSum').checked;
+  ['totalValue','depotValue'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('hidden-sum', hide);
+  });
+  const wealth = document.getElementById('wealthChartBlock');
+  if (wealth) wealth.style.display = hide ? 'none' : '';
+  localStorage.setItem('hideSum', hide ? '1' : '0');
+}
+(function(){
+  const hide = localStorage.getItem('hideSum') === '1';
+  const cb = document.getElementById('hideSum');
+  if (cb) cb.checked = hide;
+  if (hide) toggleSum();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: inffin-finance
+  thymeleaf:
+    cache: false
+  config:
+    import: "optional:file:./config.yml"
+
+server:
+  address: 127.0.0.1
+  port: 8077
+
+inffin:
+  workdir: "."
+  input-dir: "Input"
+  sorted-dir: "Sorted"
+  converted-dir: "Converted"
+  interpreted-dir: "Interpreted"
+  scan-interval-seconds: 30
+  ollama-endpoint: "http://localhost:11434"
+  ollama-model: ""
+  demo-mode: false

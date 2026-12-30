@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="de" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inffin Finance - Datei</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+    <div><strong>Inffin Finance</strong></div>
+    <nav style="margin-top:8px;">
+        <a href="/">Übersicht</a>
+        <a href="/stage?name=input">Input</a>
+        <a href="/stage?name=sorted">Sorted</a>
+        <a href="/stage?name=converted">Converted</a>
+        <a href="/stage?name=interpreted">Interpreted</a>
+        <a href="/analysis">Auswertung</a>
+        <a href="/mappings">Mappings</a>
+    </nav>
+</header>
+<main>
+    <h2>Datei: <span th:text="${fileName}"></span></h2>
+    <p class="muted"><code th:text="${path}"></code></p>
+    <div th:if="${error}" class="msg bad" th:text="${error}"></div>
+
+    <div th:if="${raw != null}" class="card">
+        <pre th:text="${raw}" style="white-space: pre-wrap;"></pre>
+    </div>
+
+    <div th:if="${raw == null}" class="scroll">
+        <table>
+            <thead>
+            <tr>
+                <th th:each="h : ${headers}" th:text="${h}"></th>
+            </tr>
+            </thead>
+            <tbody>
+            <tr th:each="row : ${rows}">
+                <td th:each="h : ${headers}" th:text="${row[h]}"></td>
+            </tr>
+            <tr th:if="${#lists.isEmpty(rows)}"><td>Keine Zeilen.</td></tr>
+            </tbody>
+        </table>
+    </div>
+</main>
+</body>
+</html>

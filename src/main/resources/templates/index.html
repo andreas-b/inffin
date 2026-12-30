@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="de" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inffin Finance - Übersicht</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+    <div><strong>Inffin Finance</strong> <span class="small" th:if="${demoMode}">(Demo-Modus)</span></div>
+    <nav style="margin-top:8px;">
+        <a href="/">Übersicht</a>
+        <a href="/stage?name=input">Input</a>
+        <a href="/stage?name=sorted">Sorted</a>
+        <a href="/stage?name=converted">Converted</a>
+        <a href="/stage?name=interpreted">Interpreted</a>
+        <a href="/analysis">Auswertung</a>
+        <a href="/mappings">Mappings</a>
+    </nav>
+</header>
+<main>
+    <div th:if="${message}" class="msg" th:text="${message}"></div>
+
+    <div class="actions">
+        <form method="post" action="/run">
+            <button type="submit">Verarbeitung jetzt starten</button>
+        </form>
+        <form method="post" action="/demo">
+            <button type="submit" class="secondary">Demo-Daten laden & verarbeiten</button>
+        </form>
+        <form method="post" action="/rebuild" onsubmit="return confirm('Converted/Interpreted werden neu aufgebaut. Fortfahren?');">
+            <button type="submit" class="secondary">Rebuild (Converted/Interpreted)</button>
+        </form>
+        <a class="btn-link" href="/backup.zip">Backup herunterladen (ZIP)</a>
+        <span class="muted">Arbeitsverzeichnis: <code th:text="${workdir}"></code></span>
+    </div>
+
+    <div class="cards">
+        <div class="card">
+            <div class="muted">Ollama (lokal)</div>
+            <div th:text="${ollama.reachable ? 'Erreichbar' : 'Nicht erreichbar'}"
+                 th:classappend="${ollama.reachable ? 'good' : 'warn'}"></div>
+            <div class="small muted" th:text="${ollama.endpoint}"></div>
+            <div class="small muted" th:text="${ollama.model}"></div>
+            <div class="small muted" th:text="${ollama.message}"></div>
+        </div>
+        <div class="card">
+            <div class="muted">Letzter Scan</div>
+            <div th:text="${lastScan != null ? lastScan : 'Noch kein Scan'}"></div>
+        </div>
+        <div class="card">
+            <div class="muted">Letzter Lauf</div>
+            <div th:text="${lastRunMessage}"></div>
+        </div>
+        <div class="card">
+            <div class="muted">Input</div>
+            <div><strong th:text="${#lists.size(inputFiles)}"></strong> Dateien</div>
+        </div>
+        <div class="card">
+            <div class="muted">Sorted</div>
+            <div><strong th:text="${#lists.size(sortedFiles)}"></strong> Dateien</div>
+        </div>
+        <div class="card">
+            <div class="muted">Converted</div>
+            <div><strong th:text="${#lists.size(convertedFiles)}"></strong> Dateien</div>
+        </div>
+        <div class="card">
+            <div class="muted">Interpreted</div>
+            <div><strong th:text="${#lists.size(interpretedFiles)}"></strong> Dateien</div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="card">
+            <h3>Status / Protokoll</h3>
+            <div class="scroll">
+                <table>
+                    <thead><tr><th>Zeit</th><th>Stufe</th><th>Datei</th><th>Status</th><th>Nachricht</th><th>Ziel</th></tr></thead>
+                    <tbody>
+                    <tr th:each="s : ${statuses}">
+                        <td th:text="${s.timestamp}"></td>
+                        <td th:text="${s.stage}"></td>
+                        <td th:text="${s.file}"></td>
+                        <td th:text="${s.state}" th:classappend="${s.state == 'OK' ? 'good' : (s.state == 'FEHLER' ? 'bad' : 'warn')}"></td>
+                        <td th:text="${s.message}"></td>
+                        <td th:text="${s.target}"></td>
+                    </tr>
+                    <tr th:if="${#lists.isEmpty(statuses)}"><td colspan="6" class="muted">Noch keine Einträge.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="row" style="margin-top:16px;">
+        <div class="card">
+            <h3>Input (neu / wartend)</h3>
+            <ul>
+                <li th:each="f : ${inputFiles}"><a th:href="@{/view(path=${f})}" th:text="${f}"></a></li>
+                <li th:if="${#lists.isEmpty(inputFiles)}" class="muted">Keine Dateien.</li>
+            </ul>
+        </div>
+        <div class="card">
+            <h3>Interpreted (aktuell)</h3>
+            <ul>
+                <li th:each="f : ${interpretedFiles}"><a th:href="@{/view(path=${f})}" th:text="${f}"></a></li>
+                <li th:if="${#lists.isEmpty(interpretedFiles)}" class="muted">Keine Dateien.</li>
+            </ul>
+        </div>
+    </div>
+</main>
+</body>
+</html>

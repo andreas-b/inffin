@@ -1,0 +1,544 @@
+package de.inffin.finance.service;
+
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVRecord;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+@Service
+public class AnalysisService {
+    private final WorkspaceService workspace;
+    private final OverridesService overridesService;
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE;
+
+    public AnalysisService(WorkspaceService workspace, OverridesService overridesService) {
+        this.workspace = workspace;
+        this.overridesService = overridesService;
+    }
+
+    public List<Map<String, String>> readInterpretedBookings() {
+        return readInterpretedBookings(null, null);
+    }
+
+    public List<Map<String, String>> readInterpretedBookings(LocalDate from, LocalDate to) {
+        return readCsvFilesRecursive(workspace.interpretedDir(), ".csv").stream()
+                .filter(p -> !p.getFileName().toString().endsWith("_bestaende.csv") && !p.getFileName().toString().endsWith("_umsaetze.csv"))
+                .flatMap(p -> readCsv(p).stream())
+                .filter(r -> inPeriod(parseDate(r.get("buchungsdatum")), from, to))
+                .collect(Collectors.toList());
+    }
+
+    public List<Map<String, String>> readInterpretedDepotBestand() {
+        return readCsvFilesRecursive(workspace.interpretedDir(), "_bestaende.csv").stream()
+                .flatMap(p -> readCsv(p).stream())
+                .collect(Collectors.toList());
+    }
+
+    public List<Map<String, String>> readInterpretedDepotUmsatz(LocalDate from, LocalDate to) {
+        return readCsvFilesRecursive(workspace.interpretedDir(), "_umsaetze.csv").stream()
+                .flatMap(p -> readCsv(p).stream())
+                .filter(r -> inPeriod(parseDate(firstNonBlank(r.get("buchungsdatum"), r.get("valuta_datum"))), from, to))
+                .collect(Collectors.toList());
+    }
+
+    public List<Path> listStageFiles(String stage) {
+        Path dir = switch (stage) {
+            case "input" -> workspace.inputDir();
+            case "sorted" -> workspace.sortedDir();
+            case "converted" -> workspace.convertedDir();
+            case "interpreted" -> workspace.interpretedDir();
+            default -> workspace.baseDir();
+        };
+        return readCsvFilesRecursive(dir, null);
+    }
+
+    private List<Path> readCsvFilesRecursive(Path dir, String suffix) {
+        if (!Files.exists(dir)) return List.of();
+        try (Stream<Path> s = Files.walk(dir)) {
+            return s.filter(Files::isRegularFile)
+                    .filter(p -> suffix == null || p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(suffix.toLowerCase(Locale.ROOT)))
+                    .sorted()
+                    .toList();
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    public List<Map<String, String>> readCsv(Path path) {
+        List<Map<String, String>> rows = new ArrayList<>();
+        if (!Files.exists(path)) return rows;
+        CSVFormat fmt = CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader().setSkipHeaderRecord(true).setTrim(true).build();
+        try (Reader r = Files.newBufferedReader(path)) {
+            for (CSVRecord rec : fmt.parse(r)) {
+                Map<String, String> map = new LinkedHashMap<>();
+                for (String h : rec.toMap().keySet()) map.put(h, rec.get(h));
+                rows.add(map);
+            }
+        } catch (Exception e) {
+            Map<String, String> err = new LinkedHashMap<>();
+            err.put("error", "Konnte CSV nicht lesen: " + path.getFileName());
+            rows.add(err);
+        }
+        return rows;
+    }
+
+    public Summary summarize() {
+        return summarize(null, null);
+    }
+
+    public Summary summarize(LocalDate from, LocalDate to) {
+        List<Map<String, String>> bookings = readInterpretedBookings(from, to);
+        List<Map<String, String>> bestand = readInterpretedDepotBestand(); // stichtagsbezogen
+
+        double income = 0;
+        double expenses = 0;
+        double interest = 0;
+        Map<String, Double> byCategory = new HashMap<>();
+        Map<String, Double> byParty = new HashMap<>();
+
+        for (Map<String, String> b : bookings) {
+            double abs = parseDouble(b.get("betrag_abs"));
+            String sign = b.getOrDefault("betrag_vorzeichen", "");
+            String type = b.getOrDefault("buchungstyp", "");
+            String category = b.getOrDefault("kategorie_haupt", "Sonstiges");
+            String party = b.getOrDefault("gegenpartei_normalisiert", "");
+            if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
+            if ("+".equals(sign) || "Einnahme".equalsIgnoreCase(type) || "Zins".equalsIgnoreCase(type) || "Dividende".equalsIgnoreCase(type)) {
+                income += abs;
+            }
+            if ("-".equals(sign) || "Ausgabe".equalsIgnoreCase(type) || "Steuer".equalsIgnoreCase(type) || "Gebühr".equalsIgnoreCase(type)) {
+                expenses += abs;
+                byCategory.merge(category, abs, Double::sum);
+                if (!party.isBlank()) byParty.merge(party, abs, Double::sum);
+            }
+            if ("Zins".equalsIgnoreCase(type) || "Dividende".equalsIgnoreCase(type) || "Kapitalertrag".equalsIgnoreCase(type)) {
+                interest += abs;
+            }
+        }
+
+        double depotValue = 0;
+        for (Map<String, String> p : bestand) {
+            depotValue += parseDouble(p.get("marktwert"));
+        }
+
+        double netCashflow = income - expenses;
+
+        List<Map.Entry<String, Double>> topCategories = byCategory.entrySet().stream()
+                .sorted(Map.Entry.<String, Double>comparingByValue().reversed()).limit(10).toList();
+        List<Map.Entry<String, Double>> topParties = byParty.entrySet().stream()
+                .sorted(Map.Entry.<String, Double>comparingByValue().reversed()).limit(10).toList();
+
+        // projection basis: last 12 months always shown as reference (global), but netCashflow in selected period is main
+        LocalDate now = LocalDate.now();
+        LocalDate projFrom = now.minusMonths(12).withDayOfMonth(1);
+        List<Map<String, String>> allBookings = readInterpretedBookings(null, null);
+        Map<String, Double> monthlyNet = new HashMap<>();
+        for (Map<String, String> b : allBookings) {
+            LocalDate d = parseDate(b.get("buchungsdatum"));
+            if (d == null || d.isBefore(projFrom)) continue;
+            String key = d.getYear() + "-" + String.format("%02d", d.getMonthValue());
+            double abs = parseDouble(b.get("betrag_abs"));
+            if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
+            String sign = b.getOrDefault("betrag_vorzeichen", "");
+            double signed = "+".equals(sign) ? abs : ("-".equals(sign) ? -abs : 0);
+            monthlyNet.merge(key, signed, Double::sum);
+        }
+        double avgMonthlyNet = monthlyNet.isEmpty() ? 0 : monthlyNet.values().stream().mapToDouble(Double::doubleValue).average().orElse(0);
+        double projection12 = avgMonthlyNet * 12;
+
+        return new Summary(income, expenses, netCashflow, interest, depotValue, avgMonthlyNet, projection12, topCategories, topParties, bookings.size(), from, to);
+    }
+
+    public List<AccountInterest> interestByAccount() {
+        return interestByAccount(null, null);
+    }
+
+    public List<AccountInterest> interestByAccount(LocalDate from, LocalDate to) {
+        List<Map<String, String>> bookings = readInterpretedBookings(from, to);
+        Map<String, List<Map<String, String>>> byAccount = bookings.stream()
+                .collect(Collectors.groupingBy(b -> b.getOrDefault("iban", "") + "|" + b.getOrDefault("kontotyp", "") + "|" + b.getOrDefault("bank", "") + "|" + b.getOrDefault("kontoinhaber", "")));
+
+        List<AccountInterest> result = new ArrayList<>();
+        for (var e : byAccount.entrySet()) {
+            String[] parts = e.getKey().split("\\|", -1);
+            String iban = parts.length > 0 ? parts[0] : "";
+            String type = parts.length > 1 ? parts[1] : "";
+            String bank = parts.length > 2 ? parts[2] : "";
+            String holder = parts.length > 3 ? parts[3] : "";
+            double zins = 0;
+            double balanceSum = 0;
+            int balanceCount = 0;
+            LocalDate first = null;
+            LocalDate last = null;
+            for (Map<String, String> b : e.getValue()) {
+                String bt = b.getOrDefault("buchungstyp", "");
+                double abs = parseDouble(b.get("betrag_abs"));
+                if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
+                if ("Zins".equalsIgnoreCase(bt)) zins += abs;
+                double saldo = parseDouble(b.get("saldo_nach_buchung"));
+                if (saldo != 0) { balanceSum += saldo; balanceCount++; }
+                LocalDate d = parseDate(b.get("buchungsdatum"));
+                if (d != null) { if (first == null || d.isBefore(first)) first = d; if (last == null || d.isAfter(last)) last = d; }
+            }
+            double avgBalance = balanceCount > 0 ? balanceSum / balanceCount : 0;
+            Double rate = (avgBalance > 0 && zins > 0) ? (zins / avgBalance) * 100.0 : null;
+            // annualize roughly when period is shorter/longer than a year
+            if (rate != null && first != null && last != null && !last.equals(first)) {
+                long days = java.time.temporal.ChronoUnit.DAYS.between(first, last);
+                if (days >= 30 && days < 330) {
+                    rate = rate * (365.0 / days);
+                } else if (days > 400) {
+                    rate = rate * (365.0 / days);
+                }
+            }
+            ManualRateResolution manual = resolveManualRateForPeriod(iban, from, to);
+            if (manual.ratePa() != null) {
+                rate = manual.ratePa();
+            }
+            result.add(new AccountInterest(bank, type, iban, holder, round2(zins), round2(avgBalance), rate == null ? null : round2(rate)));
+        }
+        result.sort(Comparator.comparing((AccountInterest a) -> a.ratePa() == null ? -1.0 : a.ratePa()).thenComparing(AccountInterest::interest));
+        return result;
+    }
+
+    public InterestOverview interestOverview(LocalDate from, LocalDate to) {
+        List<AccountInterest> all = interestByAccount(from, to);
+        List<AccountInterest> savings = all.stream().filter(a -> "Tagesgeld".equalsIgnoreCase(a.type()) || "Festgeld".equalsIgnoreCase(a.type())).toList();
+        double weightedSum = 0;
+        double weight = 0;
+        double totalInterest = 0;
+        for (AccountInterest a : savings) {
+            totalInterest += a.interest();
+            if (a.ratePa() != null && a.avgBalance() > 0) {
+                weightedSum += a.ratePa() * a.avgBalance();
+                weight += a.avgBalance();
+            }
+        }
+        Double weightedAvg = weight > 0 ? round2(weightedSum / weight) : null;
+        return new InterestOverview(savings, weightedAvg, round2(totalInterest));
+    }
+
+    public List<MonthOption> last12MonthOptions(LocalDate reference) {
+        List<MonthOption> out = new ArrayList<>();
+        YearMonth start = YearMonth.from(reference.minusMonths(11).withDayOfMonth(1));
+        for (int i = 0; i < 12; i++) {
+            YearMonth ym = start.plusMonths(i);
+            out.add(new MonthOption(ym.toString(), labelForMonth(ym), ym.atDay(1).toString(), ym.atEndOfMonth().toString()));
+        }
+        return out;
+    }
+
+    public List<YearOption> previousYearOptions(LocalDate reference) {
+        int y = reference.getYear();
+        List<YearOption> out = new ArrayList<>();
+        for (int i = 1; i <= 3; i++) {
+            int year = y - i;
+            out.add(new YearOption(String.valueOf(year), String.valueOf(year), LocalDate.of(year, 1, 1).toString(), LocalDate.of(year, 12, 31).toString()));
+        }
+        return out;
+    }
+
+    public static String labelForMonth(YearMonth ym) {
+        String[] names = {"Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"};
+        return names[ym.getMonthValue()-1] + " " + ym.getYear();
+    }
+
+    public static boolean inPeriod(LocalDate date, LocalDate from, LocalDate to) {
+        if (date == null) return from == null && to == null; // undated rows only in Gesamt
+        if (from != null && date.isBefore(from)) return false;
+        if (to != null && date.isAfter(to)) return false;
+        return true;
+    }
+
+    public static LocalDate parseDateParam(String value) {
+        if (value == null || value.isBlank()) return null;
+        String v = value.trim();
+        try { return LocalDate.parse(v, ISO); } catch (Exception ignored) {}
+        try { return LocalDate.parse(v, DateTimeFormatter.ofPattern("dd.MM.yyyy")); } catch (Exception ignored) {}
+        return null;
+    }
+
+    public List<AccountForecast> accountForecasts() {
+        List<Map<String, String>> bookings = readInterpretedBookings(null, null);
+        List<Map<String, String>> bestand = readInterpretedDepotBestand();
+        Map<String, List<Map<String, String>>> byAccount = bookings.stream()
+                .collect(Collectors.groupingBy(b -> b.getOrDefault("iban", "") + "|" + b.getOrDefault("kontotyp", "") + "|" + b.getOrDefault("bank", "") + "|" + b.getOrDefault("kontoinhaber", "")));
+
+        List<AccountForecast> out = new ArrayList<>();
+        for (var e : byAccount.entrySet()) {
+            String[] parts = e.getKey().split("\\|", -1);
+            String iban = parts.length > 0 ? parts[0] : "";
+            String type = parts.length > 1 ? parts[1] : "";
+            String bank = parts.length > 2 ? parts[2] : "";
+            String holder = parts.length > 3 ? parts[3] : "";
+
+            double zins = 0;
+            double balanceSum = 0;
+            int balanceCount = 0;
+            double lastSaldo = 0;
+            LocalDate lastDate = null;
+            Map<String, Double> monthlyNet = new HashMap<>();
+            for (Map<String, String> b : e.getValue()) {
+                String bt = b.getOrDefault("buchungstyp", "");
+                double abs = parseDouble(b.get("betrag_abs"));
+                if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
+                if ("Zins".equalsIgnoreCase(bt)) zins += abs;
+                double saldo = parseDouble(b.get("saldo_nach_buchung"));
+                if (saldo != 0) { balanceSum += saldo; balanceCount++; }
+                LocalDate d = parseDate(b.get("buchungsdatum"));
+                if (saldo != 0 && (lastDate == null || (d != null && !d.isBefore(lastDate)))) { lastSaldo = saldo; lastDate = d; }
+                if (d != null) {
+                    String key = d.getYear() + "-" + String.format("%02d", d.getMonthValue());
+                    String sign = b.getOrDefault("betrag_vorzeichen", "");
+                    double signed = "+".equals(sign) ? abs : ("-".equals(sign) ? -abs : 0);
+                    monthlyNet.merge(key, signed, Double::sum);
+                }
+            }
+            double avgBalance = balanceCount > 0 ? balanceSum / balanceCount : 0;
+            double avgMonthlyNet = monthlyNet.isEmpty() ? 0 : monthlyNet.values().stream().mapToDouble(Double::doubleValue).average().orElse(0);
+
+            // annualize like interestByAccount
+            LocalDate first = null; LocalDate last = null;
+            for (Map<String,String> b : e.getValue()) { LocalDate d = parseDate(b.get("buchungsdatum")); if (d!=null){ if(first==null||d.isBefore(first)) first=d; if(last==null||d.isAfter(last)) last=d; } }
+            double ratePa = 0.0;
+            String source = "regel";
+            String assumption;
+            double forecastAmount;
+            if ("Tagesgeld".equalsIgnoreCase(type) || "Festgeld".equalsIgnoreCase(type)) {
+                ratePa = (avgBalance > 0 && zins > 0) ? (zins / avgBalance) * 100.0 : 0.0;
+                if (ratePa > 0 && first != null && last != null) { long days = java.time.temporal.ChronoUnit.DAYS.between(first,last); if (days>=30 && days<330) ratePa = ratePa * (365.0/days); else if (days>400) ratePa = ratePa * (365.0/days); }
+                ManualRateResolution manual = resolveManualRateForPeriod(iban, null, null);
+                if (manual.ratePa() != null) { ratePa = manual.ratePa(); source = manual.source(); }
+                double basis = lastSaldo != 0 ? lastSaldo : avgBalance;
+                forecastAmount = (basis * (ratePa / 100.0)) + (avgMonthlyNet * 12);
+                assumption = "Zins p.a. aus Zinsgutschriften/Ø Saldo (annualisiert) oder manuellem Override. " + manual.note() + ". Prognose = Bestand*Satz + Ø Monatsnetto*12.";
+            } else if ("Depot".equalsIgnoreCase(type)) {
+                double market = bestand.stream()
+                        .filter(b -> iban.equals(b.getOrDefault("iban", "")))
+                        .mapToDouble(b -> parseDouble(b.get("marktwert")))
+                        .sum();
+                double basis = market;
+                ratePa = (basis > 0 && zins > 0) ? (zins / basis) * 100.0 : 0.0;
+                if (ratePa > 0 && first != null && last != null) { long days = java.time.temporal.ChronoUnit.DAYS.between(first,last); if (days>=30 && days<330) ratePa = ratePa * (365.0/days); else if (days>400) ratePa = ratePa * (365.0/days); }
+                ManualRateResolution manual = resolveManualRateForPeriod(iban, null, null);
+                if (manual.ratePa() != null) { ratePa = manual.ratePa(); source = manual.source(); }
+                forecastAmount = basis * (ratePa / 100.0);
+                assumption = "Depot: Rendite-Näherung aus Zins/Dividende relativ zum aktuellen Marktwert (annualisiert) oder manuelles Override; keine Kursprognose. " + manual.note() + ".";
+            } else {
+                ratePa = 0.0;
+                ManualRateResolution manual = resolveManualRateForPeriod(iban, null, null);
+                if (manual.ratePa() != null) { ratePa = manual.ratePa(); source = manual.source(); }
+                forecastAmount = avgMonthlyNet * 12;
+                assumption = "Giro/Verrechnungskonto: Zinssatz 0,00% p.a. sofern kein Override; Prognose = Ø Monatsnetto * 12. " + manual.note() + ".";
+            }
+
+            out.add(new AccountForecast(bank, type, iban, holder, round2(lastSaldo), round2(avgBalance), round2(zins), round2(ratePa), round2(avgMonthlyNet), round2(forecastAmount), source, assumption));
+        }
+        out.sort(Comparator.comparing(AccountForecast::type).thenComparing(AccountForecast::bank));
+        return out;
+    }
+
+    private ManualRateResolution resolveManualRateForPeriod(String iban, LocalDate from, LocalDate to) {
+        List<OverridesService.RateEntry> hist = overridesService.rateHistory(iban);
+        if (hist.isEmpty()) return new ManualRateResolution(null, "regel", "kein manueller Zinssatz");
+        LocalDate pFrom = from != null ? from : LocalDate.of(2000,1,1);
+        LocalDate pTo = to != null ? to : LocalDate.now();
+        double weighted = 0;
+        long totalDays = 0;
+        Double single = null;
+        int count = 0;
+        for (OverridesService.RateEntry e : hist) {
+            LocalDate eFrom = e.from() == null ? LocalDate.MIN : e.from();
+            LocalDate eTo = e.to() == null ? LocalDate.MAX : e.to();
+            LocalDate oFrom = pFrom.isAfter(eFrom) ? pFrom : eFrom;
+            LocalDate oTo = pTo.isBefore(eTo) ? pTo : eTo;
+            if (oTo.isBefore(oFrom)) continue;
+            long days = java.time.temporal.ChronoUnit.DAYS.between(oFrom, oTo) + 1;
+            weighted += e.ratePa() * days;
+            totalDays += days;
+            single = e.ratePa();
+            count++;
+        }
+        if (count == 0) return new ManualRateResolution(null, "regel", "kein manueller Zinssatz im Zeitraum");
+        if (count == 1) return new ManualRateResolution(round2(single), "manuell", "manueller Zinssatz gültig im Zeitraum");
+        return new ManualRateResolution(round2(weighted / totalDays), "manuell (wechselnd)", "Mischzins aus " + count + " Zinsperioden (tagegewichtet)");
+    }
+
+    private double round2(double v) { return Math.round(v * 100.0) / 100.0; }
+
+    public record ManualRateResolution(Double ratePa, String source, String note) {}
+
+    private double parseDouble(String v) {
+        if (v == null || v.isBlank()) return 0.0;
+        try { return Double.parseDouble(v.trim().replace(",", ".")); } catch (Exception e) { return 0.0; }
+    }
+    private LocalDate parseDate(String v) {
+        return parseDateParam(v);
+    }
+    private String firstNonBlank(String a, String b) { return (a != null && !a.isBlank()) ? a : (b == null ? "" : b); }
+
+    public record Summary(double income, double expenses, double netCashflow, double interest, double depotValue,
+                          double avgMonthlyNet, double projection12Months,
+                          List<Map.Entry<String, Double>> topCategories,
+                          List<Map.Entry<String, Double>> topParties,
+                          int bookingCount, LocalDate from, LocalDate to) {}
+    public record AccountInterest(String bank, String type, String iban, String holder, double interest, double avgBalance, Double ratePa) {}
+    public record InterestOverview(List<AccountInterest> accounts, Double weightedAvgRatePa, double totalInterest) {}
+    public record MonthOption(String key, String label, String from, String to) {}
+    public record YearOption(String key, String label, String from, String to) {}
+    public record AccountForecast(String bank, String type, String iban, String holder,
+                                  double lastSaldo, double avgBalance, double interest,
+                                  double ratePa, double avgMonthlyNet, double forecast12Months,
+                                  String source, String assumption) {}
+
+    public record MonthlyCashflowPoint(String month, String label, double income, double expenses, double net) {}
+    public record CategoryAmountPoint(String category, double amount) {}
+    public record WealthPoint(String label, double totalAssets, String note) {}
+
+    public List<MonthlyCashflowPoint> monthlyCashflow(LocalDate from, LocalDate to) {
+        List<Map<String, String>> bookings = readInterpretedBookings(from, to);
+        Map<String, double[]> byMonth = new LinkedHashMap<>();
+        for (Map<String, String> b : bookings) {
+            LocalDate d = parseDate(b.get("buchungsdatum"));
+            if (d == null) continue;
+            String key = d.getYear() + "-" + String.format("%02d", d.getMonthValue());
+            byMonth.putIfAbsent(key, new double[]{0.0, 0.0});
+            double abs = parseDouble(b.get("betrag_abs"));
+            if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
+            String sign = b.getOrDefault("betrag_vorzeichen", "");
+            String type = b.getOrDefault("buchungstyp", "");
+            boolean isIncome = "+".equals(sign) || "Einnahme".equalsIgnoreCase(type) || "Zins".equalsIgnoreCase(type) || "Dividende".equalsIgnoreCase(type);
+            boolean isExpense = "-".equals(sign) || "Ausgabe".equalsIgnoreCase(type) || "Steuer".equalsIgnoreCase(type) || "Gebühr".equalsIgnoreCase(type) || "GebǬhr".equalsIgnoreCase(type);
+            double[] v = byMonth.get(key);
+            if (isIncome) v[0] += abs;
+            if (isExpense) v[1] += abs;
+        }
+        return byMonth.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(e -> {
+                    YearMonth ym = YearMonth.parse(e.getKey());
+                    double income = round2(e.getValue()[0]);
+                    double expenses = round2(e.getValue()[1]);
+                    return new MonthlyCashflowPoint(e.getKey(), labelForMonth(ym), income, expenses, round2(income - expenses));
+                })
+                .toList();
+    }
+
+    public List<CategoryAmountPoint> topExpenseCategories(LocalDate from, LocalDate to, int limit) {
+        List<Map<String, String>> bookings = readInterpretedBookings(from, to);
+        Map<String, Double> byCategory = new LinkedHashMap<>();
+        for (Map<String, String> b : bookings) {
+            double abs = parseDouble(b.get("betrag_abs"));
+            if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
+            String sign = b.getOrDefault("betrag_vorzeichen", "");
+            String type = b.getOrDefault("buchungstyp", "");
+            boolean isExpense = "-".equals(sign) || "Ausgabe".equalsIgnoreCase(type) || "Steuer".equalsIgnoreCase(type) || "Gebühr".equalsIgnoreCase(type) || "GebǬhr".equalsIgnoreCase(type);
+            if (!isExpense) continue;
+            String category = b.getOrDefault("kategorie_haupt", "Sonstiges");
+            if (category == null || category.isBlank()) category = "Sonstiges";
+            byCategory.merge(category, abs, Double::sum);
+        }
+        return byCategory.entrySet().stream()
+                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+                .limit(Math.max(1, limit))
+                .map(e -> new CategoryAmountPoint(e.getKey(), round2(e.getValue())))
+                .toList();
+    }
+
+    public List<WealthPoint> wealthSeries(LocalDate from, LocalDate to) {
+        // Build monthly points within range (or last 12 months if no range given)
+        LocalDate end = to != null ? to : LocalDate.now();
+        LocalDate start = from != null ? from : end.minusMonths(11).withDayOfMonth(1);
+        YearMonth startYm = YearMonth.from(start.withDayOfMonth(1));
+        YearMonth endYm = YearMonth.from(end.withDayOfMonth(1));
+
+        List<Map<String, String>> allBookings = readInterpretedBookings(null, null);
+        List<Map<String, String>> bestands = readInterpretedDepotBestand();
+
+        // precompute latest saldo per iban per month-end (from booking rows that carry saldo)
+        Map<String, List<Map.Entry<LocalDate, Double>>> saldoByIban = new HashMap<>();
+        for (Map<String, String> b : allBookings) {
+            String type = b.getOrDefault("kontotyp", "");
+            if ("Depot".equalsIgnoreCase(type)) continue; // depot value comes from bestands
+            double saldo = parseDouble(b.get("saldo_nach_buchung"));
+            if (saldo == 0 && !b.containsKey("saldo_nach_buchung")) continue;
+            LocalDate d = parseDate(b.get("buchungsdatum"));
+            if (d == null) continue;
+            String iban = b.getOrDefault("iban", "");
+            if (iban.isBlank()) continue;
+            saldoByIban.computeIfAbsent(iban, k -> new ArrayList<>()).add(Map.entry(d, saldo));
+        }
+        for (var list : saldoByIban.values()) list.sort(Map.Entry.comparingByKey());
+
+        List<WealthPoint> out = new ArrayList<>();
+        for (YearMonth ym = startYm; !ym.isAfter(endYm); ym = ym.plusMonths(1)) {
+            LocalDate monthEnd = ym.atEndOfMonth();
+            double total = 0.0;
+            boolean hasAny = false;
+            // last known saldo per non-depot account at/before monthEnd
+            for (var e : saldoByIban.entrySet()) {
+                Double last = null;
+                for (var entry : e.getValue()) {
+                    if (!entry.getKey().isAfter(monthEnd)) last = entry.getValue();
+                    else break;
+                }
+                if (last != null) { total += last; hasAny = true; }
+            }
+            // depot: sum marktwert for positions whose stichtag month == ym (last wins per position)
+            Map<String, Double> monthDepot = new LinkedHashMap<>();
+            for (Map<String, String> p : bestands) {
+                LocalDate d = parseDate(firstNonBlank(p.get("stichtag"), p.get("auszugsdatum")));
+                if (d == null) continue;
+                if (YearMonth.from(d).equals(ym)) {
+                    String key = p.getOrDefault("iban", "") + "|" + p.getOrDefault("isin", "") + "|" + p.getOrDefault("wertpapiername", "");
+                    monthDepot.put(key, parseDouble(p.get("marktwert"))); // last wins
+                    hasAny = true;
+                }
+            }
+            if (monthDepot.isEmpty()) {
+                // fallback: latest month <= ym with depot data
+                YearMonth latestYm = null;
+                for (Map<String, String> p : bestands) {
+                    LocalDate d = parseDate(firstNonBlank(p.get("stichtag"), p.get("auszugsdatum")));
+                    if (d == null) continue;
+                    YearMonth pym = YearMonth.from(d);
+                    if (!pym.isAfter(ym) && (latestYm == null || pym.isAfter(latestYm))) latestYm = pym;
+                }
+                if (latestYm != null) {
+                    for (Map<String, String> p : bestands) {
+                        LocalDate d = parseDate(firstNonBlank(p.get("stichtag"), p.get("auszugsdatum")));
+                        if (d == null) continue;
+                        if (YearMonth.from(d).equals(latestYm)) {
+                            String key = p.getOrDefault("iban", "") + "|" + p.getOrDefault("isin", "") + "|" + p.getOrDefault("wertpapiername", "");
+                            monthDepot.put(key, parseDouble(p.get("marktwert")));
+                            hasAny = true;
+                        }
+                    }
+                }
+            }
+            for (double v : monthDepot.values()) total += v;
+
+            if (hasAny) {
+                out.add(new WealthPoint(labelForMonth(ym), round2(total), "Saldo (letzter bekannter Stand) + Depotmarktwert (Stichtag)"));
+            }
+        }
+        return out;
+    }
+}

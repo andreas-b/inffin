@@ -1,0 +1,455 @@
+package de.inffin.finance.web;
+
+import de.inffin.finance.service.AnalysisService;
+import de.inffin.finance.service.ChartSvgService;
+import de.inffin.finance.service.DemoDataService;
+import de.inffin.finance.service.MappingService;
+import de.inffin.finance.service.OllamaService;
+import de.inffin.finance.service.OverridesService;
+import de.inffin.finance.service.PipelineService;
+import de.inffin.finance.service.StatusStore;
+import de.inffin.finance.service.WorkspaceService;
+import org.springframework.stereotype.Controller;
+import org.springframework.ui.Model;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+@Controller
+public class DashboardController {
+    private final PipelineService pipelineService;
+    private final StatusStore statusStore;
+    private final WorkspaceService workspace;
+    private final AnalysisService analysisService;
+    private final DemoDataService demoDataService;
+    private final OllamaService ollamaService;
+    private final OverridesService overridesService;
+    private final MappingService mappingService;
+    private final ChartSvgService chartSvgService;
+    private static final DateTimeFormatter UI_DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+
+    public DashboardController(PipelineService pipelineService, StatusStore statusStore, WorkspaceService workspace,
+                               AnalysisService analysisService, DemoDataService demoDataService, OllamaService ollamaService,
+                               OverridesService overridesService, MappingService mappingService,
+                               ChartSvgService chartSvgService) {
+        this.pipelineService = pipelineService;
+        this.statusStore = statusStore;
+        this.workspace = workspace;
+        this.analysisService = analysisService;
+        this.demoDataService = demoDataService;
+        this.ollamaService = ollamaService;
+        this.overridesService = overridesService;
+        this.mappingService = mappingService;
+        this.chartSvgService = chartSvgService;
+    }
+
+    @GetMapping("/")
+    public String index(Model model) {
+        model.addAttribute("lastScan", statusStore.lastScan());
+        model.addAttribute("lastRunMessage", statusStore.lastRunMessage());
+        model.addAttribute("statuses", statusStore.all().stream().limit(50).toList());
+        model.addAttribute("inputFiles", listFiles(workspace.inputDir()));
+        model.addAttribute("sortedFiles", listFiles(workspace.sortedDir()));
+        model.addAttribute("convertedFiles", listFiles(workspace.convertedDir()));
+        model.addAttribute("interpretedFiles", listFiles(workspace.interpretedDir()));
+        model.addAttribute("workdir", workspace.baseDir().toString());
+        model.addAttribute("demoMode", workspace.props().isDemoMode());
+        model.addAttribute("ollama", ollamaService.status());
+        return "index";
+    }
+
+    @PostMapping("/run")
+    public String run(RedirectAttributes ra) {
+        var result = pipelineService.runPipeline("manuell");
+        ra.addFlashAttribute("message", result.message());
+        return "redirect:/";
+    }
+
+    @PostMapping("/clarification/resolve")
+    public String resolveClarification(@RequestParam String fileName,
+                                       @RequestParam String bank,
+                                       @RequestParam String type,
+                                       @RequestParam String iban,
+                                       @RequestParam String accountHolder,
+                                       @RequestParam String statementDate,
+                                       @RequestParam(name = "learnMapping", defaultValue = "false") boolean learnMapping,
+                                       RedirectAttributes ra) {
+        try {
+            java.time.LocalDate d = java.time.LocalDate.parse(statementDate);
+            pipelineService.resolveClarification(fileName, bank, type, iban, accountHolder, d, learnMapping);
+            ra.addFlashAttribute("message", "Klaerung geloest: " + fileName + (learnMapping ? " (Mapping-Profil gelernt/aktualisiert)" : ""));
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Klaerung konnte nicht geloest werden: " + e.getMessage());
+        }
+        return "redirect:/stage?name=sorted";
+    }
+    @PostMapping("/rebuild")
+    public String rebuild(RedirectAttributes ra) {
+        try {
+            deleteRecursive(workspace.convertedDir());
+            deleteRecursive(workspace.interpretedDir());
+            Files.createDirectories(workspace.convertedDir());
+            Files.createDirectories(workspace.interpretedDir());
+            var result = pipelineService.runPipeline("rebuild");
+            ra.addFlashAttribute("message", "Rebuild durchgeführt (Converted/Interpreted neu erzeugt). " + result.message());
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Rebuild fehlgeschlagen: " + e.getMessage());
+        }
+        return "redirect:/";
+    }
+
+    @PostMapping("/demo")
+    public String demo(RedirectAttributes ra) {
+        try {
+            int created = demoDataService.seedDemoInput();
+            var result = pipelineService.runPipeline("demo-seed");
+            ra.addFlashAttribute("message", "Demo-Dateien erstellt: " + created + ". " + result.message());
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Demo konnte nicht erstellt werden: " + e.getMessage());
+        }
+        return "redirect:/";
+    }
+
+    @PostMapping("/overrides/rate")
+    public String overrideRate(@RequestParam String iban,
+                               @RequestParam(required = false) String ratePa,
+                               @RequestParam(required = false) String returnTo,
+                               RedirectAttributes ra) {
+        try {
+            Double value = null;
+            if (ratePa != null && !ratePa.isBlank()) {
+                value = Double.parseDouble(ratePa.trim().replace(",", "."));
+            }
+            overridesService.setManualRatePa(iban, value);
+            ra.addFlashAttribute("message", "Zinssatz-Override gespeichert für " + iban + (value == null ? " (entfernt)" : (": " + value + " % p.a.")));
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Override konnte nicht gespeichert werden: " + e.getMessage());
+        }
+        String target = (returnTo != null && returnTo.startsWith("/analysis")) ? returnTo : "/analysis";
+        return "redirect:" + target;
+    }
+
+    @PostMapping("/overrides/rate-history/add")
+    public String addRateHistory(@RequestParam String iban,
+                                 @RequestParam String from,
+                                 @RequestParam(required = false) String to,
+                                 @RequestParam String ratePa,
+                                 RedirectAttributes ra) {
+        try {
+            LocalDate f = LocalDate.parse(from);
+            LocalDate t = (to == null || to.isBlank()) ? null : LocalDate.parse(to);
+            double r = Double.parseDouble(ratePa.trim().replace(",", "."));
+            overridesService.addRateEntry(iban, f, t, r);
+            ra.addFlashAttribute("message", "Zinszeitraum gespeichert für " + iban);
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Zinszeitraum konnte nicht gespeichert werden: " + e.getMessage());
+        }
+        return "redirect:/analysis";
+    }
+
+    @PostMapping("/overrides/booking")
+    public String overrideBooking(@RequestParam String datensatzId,
+                                  @RequestParam(required = false) String kategorieHaupt,
+                                  @RequestParam(required = false) String gegenpartei,
+                                  RedirectAttributes ra) {
+        try {
+            overridesService.setBookingOverride(datensatzId, kategorieHaupt, gegenpartei);
+            ra.addFlashAttribute("message", "Buchungs-Override gespeichert. Bitte Rebuild/Neuinterpretation ausführen, damit er in Interpreted sichtbar wird.");
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Buchungs-Override fehlgeschlagen: " + e.getMessage());
+        }
+        return "redirect:/analysis";
+    }
+
+    @PostMapping("/analysis/ask")
+    public String askAnalysis(@RequestParam(required = false) String question,
+                              @RequestParam(required = false) String questionText,
+                              @RequestParam(required = false) String preset,
+                              @RequestParam(required = false) String from,
+                              @RequestParam(required = false) String to,
+                              @RequestParam(required = false) String month,
+                              @RequestParam(required = false) String year,
+                              RedirectAttributes ra) {
+        String q = (question != null && !question.isBlank()) ? question : questionText;
+        LocalDate today = LocalDate.now();
+        ResolvedPeriod period = resolvePeriod(preset, from, to, month, year, today);
+        var summary = analysisService.summarize(period.from(), period.to());
+        var bookings = analysisService.readInterpretedBookings(period.from(), period.to()).stream().limit(120).toList();
+        var interests = analysisService.interestByAccount(period.from(), period.to());
+        StringBuilder ctx = new StringBuilder();
+        ctx.append("Zeitraum: ").append(period.label()).append("\n");
+        ctx.append("Einnahmen: ").append(summary.income()).append(", Ausgaben: ").append(summary.expenses()).append(", Netto: ").append(summary.netCashflow()).append("\n");
+        ctx.append("Top Kategorien: ").append(summary.topCategories()).append("\n");
+        ctx.append("Top Gegenparteien: ").append(summary.topParties()).append("\n");
+        ctx.append("Zinsen/Rendite pro Konto: ").append(interests).append("\n");
+        ctx.append("Buchungen (Auszug):\n");
+        for (var b : bookings) {
+            ctx.append("- ").append(b.getOrDefault("buchungsdatum","")).append(" | ")
+                    .append(b.getOrDefault("konto_typ", b.getOrDefault("kontotyp",""))).append(" | ")
+                    .append(b.getOrDefault("gegenpartei_normalisiert","")).append(" | ")
+                    .append(b.getOrDefault("beschreibung_raw","")).append(" | ")
+                    .append(b.getOrDefault("betrag_vorzeichen","")).append(b.getOrDefault("betrag_abs",""))
+                    .append(" | ").append(b.getOrDefault("kategorie_haupt","")).append(" / ").append(b.getOrDefault("buchungstyp",""))
+                    .append("\n");
+        }
+        if (q == null || q.isBlank()) q = "Gib eine kurze Zusammenfassung.";
+        String answer = ollamaService.chat(ctx.toString(), q);
+        ra.addFlashAttribute("llmAnswer", answer);
+        ra.addFlashAttribute("llmQuestion", q);
+        ra.addAttribute("preset", preset == null ? "gesamt" : preset);
+        ra.addAttribute("from", from == null ? "" : from);
+        ra.addAttribute("to", to == null ? "" : to);
+        if (month != null) ra.addAttribute("month", month);
+        if (year != null) ra.addAttribute("year", year);
+        return "redirect:/analysis";
+    }
+
+    @PostMapping("/overrides/rate-history/delete")
+    public String deleteRateHistory(@RequestParam String iban,
+                                    @RequestParam String from,
+                                    @RequestParam(required = false) String to,
+                                    @RequestParam String ratePa,
+                                    RedirectAttributes ra) {
+        try {
+            overridesService.deleteRateEntry(iban, from, to == null ? "" : to, ratePa);
+            ra.addFlashAttribute("message", "Zinszeitraum gelöscht für " + iban);
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Zinszeitraum konnte nicht gelöscht werden: " + e.getMessage());
+        }
+        return "redirect:/analysis";
+    }
+
+    @GetMapping("/stage")
+    public String stage(@RequestParam String name, Model model) {
+        model.addAttribute("stageName", name);
+        model.addAttribute("files", listFiles(switch (name) {
+            case "input" -> workspace.inputDir();
+            case "sorted" -> workspace.sortedDir();
+            case "converted" -> workspace.convertedDir();
+            case "interpreted" -> workspace.interpretedDir();
+            default -> workspace.baseDir();
+        }));
+        model.addAttribute("base", workspace.baseDir().toString());
+        model.addAttribute("clarificationCases", pipelineService.listClarificationCases());
+        model.addAttribute("mappings", mappingService.listProfiles());
+        return "stage";
+    }
+    @GetMapping("/view")
+    public String view(@RequestParam String path, Model model) throws IOException {
+        Path base = workspace.baseDir().toAbsolutePath().normalize();
+        Path target = base.resolve(path).normalize();
+        if (!target.startsWith(base) || !Files.exists(target) || !Files.isRegularFile(target)) {
+            model.addAttribute("error", "Datei nicht gefunden oder Zugriff nicht erlaubt.");
+            model.addAttribute("rows", List.of());
+            model.addAttribute("headers", List.of());
+            model.addAttribute("path", path);
+            return "view";
+        }
+        model.addAttribute("path", path);
+        model.addAttribute("fileName", target.getFileName().toString());
+        if (target.getFileName().toString().toLowerCase().endsWith(".csv")) {
+            List<Map<String, String>> rows = analysisService.readCsv(target);
+            List<String> headers = rows.isEmpty() ? List.of() : List.copyOf(rows.get(0).keySet());
+            model.addAttribute("headers", headers);
+            model.addAttribute("rows", rows);
+            model.addAttribute("raw", null);
+        } else {
+            model.addAttribute("headers", List.of());
+            model.addAttribute("rows", List.of());
+            model.addAttribute("raw", Files.readString(target));
+        }
+        return "view";
+    }
+
+    @GetMapping("/backup.zip")
+    public void backup(HttpServletResponse response) throws IOException {
+        response.setContentType("application/zip");
+        response.setHeader("Content-Disposition", "attachment; filename=\"inffin-backup.zip\"");
+        Path base = workspace.baseDir().toAbsolutePath().normalize();
+        try (ZipOutputStream zos = new ZipOutputStream(response.getOutputStream())) {
+            if (!Files.exists(base)) return;
+            try (Stream<Path> s = Files.walk(base)) {
+                for (Path p : (Iterable<Path>) s.filter(Files::isRegularFile)::iterator) {
+                    String name = base.relativize(p).toString().replace('\\', '/');
+                    zos.putNextEntry(new ZipEntry(name));
+                    Files.copy(p, zos);
+                    zos.closeEntry();
+                }
+            }
+        }
+    }
+
+    @GetMapping("/export/bookings.csv")
+    public void exportBookings(@RequestParam(required = false) String preset,
+                               @RequestParam(required = false) String from,
+                               @RequestParam(required = false) String to,
+                               @RequestParam(required = false) String month,
+                               @RequestParam(required = false) String year,
+                               HttpServletResponse response) throws IOException {
+        LocalDate today = LocalDate.now();
+        ResolvedPeriod period = resolvePeriod(preset, from, to, month, year, today);
+        var rows = analysisService.readInterpretedBookings(period.from(), period.to());
+        response.setContentType("text/csv; charset=UTF-8");
+        response.setHeader("Content-Disposition", "attachment; filename=\"buchungen_export.csv\"");
+        var writer = response.getWriter();
+        if (rows.isEmpty()) { writer.write("keine_daten\n"); return; }
+        var headers = rows.get(0).keySet();
+        writer.write(String.join(";", headers));
+        writer.write("\n");
+        for (var row : rows) {
+            boolean first = true;
+            for (String h : headers) {
+                if (!first) writer.write(";");
+                String v = row.getOrDefault(h, "");
+                if (v == null) v = "";
+                v = v.replace("\"", "\"\"");
+                if (v.contains(";") || v.contains("\"") || v.contains("\n")) v = "\"" + v + "\"";
+                writer.write(v);
+                first = false;
+            }
+            writer.write("\n");
+        }
+    }
+
+    @GetMapping("/mappings")
+    public String mappings(Model model) {
+        model.addAttribute("mappings", mappingService.listProfiles());
+        model.addAttribute("applicationLog", mappingService.readApplicationLogTail(200));
+        model.addAttribute("mappingsDir", workspace.mappingsDir().toString());
+        return "mappings";
+    }
+
+    @PostMapping("/mappings/toggle")
+    public String toggleMapping(@RequestParam String id, @RequestParam boolean active, RedirectAttributes ra) {
+        mappingService.setActive(id, active);
+        ra.addFlashAttribute("message", "Mapping " + id + (active ? " aktiviert." : " deaktiviert."));
+        return "redirect:/mappings";
+    }
+
+    @PostMapping("/mappings/delete")
+    public String deleteMapping(@RequestParam String id, RedirectAttributes ra) {
+        mappingService.deleteProfile(id);
+        ra.addFlashAttribute("message", "Mapping gelöscht: " + id);
+        return "redirect:/mappings";
+    }
+
+    @PostMapping("/mappings/reset")
+    public String resetMappings(RedirectAttributes ra) {
+        mappingService.resetAll();
+        ra.addFlashAttribute("message", "Alle Mapping-Profile zurückgesetzt.");
+        return "redirect:/mappings";
+    }
+    @GetMapping("/analysis")
+    public String analysis(@RequestParam(required = false) String preset,
+                           @RequestParam(required = false) String from,
+                           @RequestParam(required = false) String to,
+                           @RequestParam(required = false) String month,
+                           @RequestParam(required = false) String year,
+                           Model model) {
+        LocalDate today = LocalDate.now();
+        ResolvedPeriod period = resolvePeriod(preset, from, to, month, year, today);
+
+        var summary = analysisService.summarize(period.from(), period.to());
+        var forecasts = analysisService.accountForecasts();
+        java.util.Map<String, java.util.List<de.inffin.finance.service.OverridesService.RateEntry>> rateHistories = new java.util.LinkedHashMap<>();
+        for (var f : forecasts) { rateHistories.putIfAbsent(f.iban(), overridesService.rateHistory(f.iban())); }
+        model.addAttribute("summary", summary);
+        model.addAttribute("interests", analysisService.interestByAccount(period.from(), period.to()));
+        model.addAttribute("interestOverview", analysisService.interestOverview(period.from(), period.to()));
+        model.addAttribute("forecasts", forecasts);
+        model.addAttribute("rateHistories", rateHistories);
+        model.addAttribute("bookings", analysisService.readInterpretedBookings(period.from(), period.to()).stream().limit(200).toList());
+        model.addAttribute("cashflowChartSvg", chartSvgService.monthlyCashflowChart(analysisService.monthlyCashflow(period.from(), period.to())));
+        model.addAttribute("categoryChartSvg", chartSvgService.categoryChart(analysisService.topExpenseCategories(period.from(), period.to(), 8)));
+        model.addAttribute("wealthChartSvg", chartSvgService.wealthChart(analysisService.wealthSeries(period.from(), period.to()), false));
+        model.addAttribute("preset", period.preset());
+        model.addAttribute("from", period.from() != null ? period.from().toString() : "");
+        model.addAttribute("to", period.to() != null ? period.to().toString() : "");
+        model.addAttribute("periodLabel", period.label());
+        model.addAttribute("monthOptions", analysisService.last12MonthOptions(today));
+        model.addAttribute("yearOptions", analysisService.previousYearOptions(today));
+        model.addAttribute("currentYear", String.valueOf(today.getYear()));
+        model.addAttribute("currentYearFrom", LocalDate.of(today.getYear(), 1, 1).toString());
+        model.addAttribute("currentYearTo", LocalDate.of(today.getYear(), 12, 31).toString());
+        return "analysis";
+    }
+
+    private ResolvedPeriod resolvePeriod(String preset, String from, String to, String month, String year, LocalDate today) {
+        String p = preset == null ? "" : preset.trim();
+        if ("gesamt".equalsIgnoreCase(p) || p.isEmpty() && isBlank(from) && isBlank(to) && isBlank(month) && isBlank(year)) {
+            return new ResolvedPeriod(null, null, "gesamt", "Gesamt (ohne Datumsfilter)");
+        }
+        if ("current_year".equalsIgnoreCase(p)) {
+            LocalDate f = LocalDate.of(today.getYear(), 1, 1);
+            LocalDate t = LocalDate.of(today.getYear(), 12, 31);
+            return new ResolvedPeriod(f, t, "current_year", "Aktuelles Kalenderjahr " + today.getYear() + " (" + fmt(f) + "–" + fmt(t) + ")");
+        }
+        if ("year".equalsIgnoreCase(p) && !isBlank(year)) {
+            int y = Integer.parseInt(year.trim());
+            LocalDate f = LocalDate.of(y, 1, 1);
+            LocalDate t = LocalDate.of(y, 12, 31);
+            return new ResolvedPeriod(f, t, "year", "Jahr " + y + " (" + fmt(f) + "–" + fmt(t) + ")");
+        }
+        if ("month".equalsIgnoreCase(p) && !isBlank(month)) {
+            YearMonth ym = YearMonth.parse(month.trim());
+            LocalDate f = ym.atDay(1);
+            LocalDate t = ym.atEndOfMonth();
+            return new ResolvedPeriod(f, t, "month", AnalysisService.labelForMonth(ym) + " (" + fmt(f) + "–" + fmt(t) + ")");
+        }
+        if ("custom".equalsIgnoreCase(p) || !isBlank(from) || !isBlank(to)) {
+            LocalDate f = AnalysisService.parseDateParam(from);
+            LocalDate t = AnalysisService.parseDateParam(to);
+            if (f != null && t != null && f.isAfter(t)) {
+                LocalDate tmp = f; f = t; t = tmp;
+            }
+            String label = "Freier Zeitraum (" + (f != null ? fmt(f) : "…") + "–" + (t != null ? fmt(t) : "…") + ")";
+            return new ResolvedPeriod(f, t, "custom", label);
+        }
+        return new ResolvedPeriod(null, null, "gesamt", "Gesamt (ohne Datumsfilter)");
+    }
+
+    private String fmt(LocalDate d) { return d.format(UI_DATE); }
+    private boolean isBlank(String s) { return s == null || s.isBlank(); }
+
+    private void deleteRecursive(Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        try (Stream<Path> s = Files.walk(dir).sorted(Comparator.reverseOrder())) {
+            for (Path p : (Iterable<Path>) s::iterator) {
+                Files.deleteIfExists(p);
+            }
+        }
+    }
+
+    private List<String> listFiles(Path dir) {
+        if (!Files.exists(dir)) return List.of();
+        try (Stream<Path> s = Files.walk(dir)) {
+            Path base = workspace.baseDir().toAbsolutePath().normalize();
+            return s.filter(Files::isRegularFile)
+                    .filter(p -> !p.getFileName().toString().toLowerCase().endsWith(".meta.json"))
+                    .sorted(Comparator.comparing(Path::toString))
+                    .map(p -> base.relativize(p.toAbsolutePath().normalize()).toString().replace('\\', '/'))
+                    .limit(200)
+                    .toList();
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    public record ResolvedPeriod(LocalDate from, LocalDate to, String preset, String label) {}
+}

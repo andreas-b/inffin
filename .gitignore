@@ -1,0 +1,14 @@
+/target/
+/Input/
+/Sorted/
+/Converted/
+/Interpreted/
+/Demo/
+config.yml
+overrides.json
+categories.yml
+status.json
+*.log
+.idea/
+*.iml
+.vscode/

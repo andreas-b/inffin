@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="de" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inffin Finance - Mappings</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+    <div><strong>Inffin Finance</strong></div>
+    <nav style="margin-top:8px;">
+        <a href="/">Übersicht</a>
+        <a href="/stage?name=input">Input</a>
+        <a href="/stage?name=sorted">Sorted</a>
+        <a href="/stage?name=converted">Converted</a>
+        <a href="/stage?name=interpreted">Interpreted</a>
+        <a href="/analysis">Auswertung</a>
+        <a href="/mappings">Mappings</a>
+    </nav>
+</header>
+<main>
+    <h2>Mapping-Profile (lokal lernfähig)</h2>
+    <div th:if="${message}" class="msg" th:text="${message}"></div>
+    <p class="muted">Lokale Ablage: <code th:text="${mappingsDir}"></code> (index.json + Profil-Dateien). Keine PDF-Inhalte oder Echtdaten werden übertragen.</p>
+
+    <div class="card" style="margin-bottom:16px;">
+        <h3>Profile</h3>
+        <div class="small muted" style="margin-bottom:8px;">Profile werden aus Klärungs-Bestätigungen gelernt/aktualisiert, sind versioniert und können aktiviert/deaktiviert oder gelöscht werden.</div>
+        <table>
+            <thead>
+            <tr><th>ID</th><th>Bank</th><th>Typ</th><th>Version</th><th>Aktiv</th><th>Datei</th><th>Aktualisiert</th><th>Aktionen</th></tr>
+            </thead>
+            <tbody>
+            <tr th:each="m : ${mappings}">
+                <td th:text="${m.id}"></td>
+                <td th:text="${m.bank}"></td>
+                <td th:text="${m.type}"></td>
+                <td th:text="${m.version}"></td>
+                <td th:text="${m.active ? 'Ja' : 'Nein'}"></td>
+                <td><code th:text="${m.path}"></code></td>
+                <td th:text="${m.lastUpdated}"></td>
+                <td style="white-space:nowrap;">
+                    <form method="post" action="/mappings/toggle" style="display:inline;">
+                        <input type="hidden" name="id" th:value="${m.id}">
+                        <input type="hidden" name="active" th:value="${!m.active}">
+                        <button type="submit" class="secondary" th:text="${m.active ? 'Deaktivieren' : 'Aktivieren'}"></button>
+                    </form>
+                    <form method="post" action="/mappings/delete" style="display:inline; margin-left:6px;" onsubmit="return confirm('Profil wirklich löschen?');">
+                        <input type="hidden" name="id" th:value="${m.id}">
+                        <button type="submit" class="secondary">Löschen</button>
+                    </form>
+                </td>
+            </tr>
+            <tr th:if="${#lists.isEmpty(mappings)}"><td colspan="8" class="muted">Noch keine Mapping-Profile vorhanden. Profile entstehen bei Bestätigung in der Klärungs-UI.</td></tr>
+            </tbody>
+        </table>
+        <form method="post" action="/mappings/reset" style="margin-top:12px;" onsubmit="return confirm('Alle Mapping-Profile zurücksetzen? (Anwendungslog bleibt erhalten)');">
+            <button type="submit" class="secondary">Alle Profile zurücksetzen</button>
+        </form>
+    </div>
+
+    <div class="card">
+        <h3>Profil-Anwendungsprotokoll (lokal, ohne Rohdaten)</h3>
+        <p class="small muted">Jede Profil-Anwendung/Lernaktion wird lokal protokolliert (Profil/Version/Aktion/Ergebnis).</p>
+        <pre style="white-space:pre-wrap; max-height:320px; overflow:auto; background:#f7f7f7; padding:10px; border:1px solid #eee;" th:text="${applicationLog}"></pre>
+    </div>
+</main>
+</body>
+</html>
