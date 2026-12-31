@@ -95,6 +95,7 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST2-009 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST2-010 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST2-011 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST2-012 | MappingPipelineIntegrationTest#clarificationRetry_usesOllamaAgainAndSortsAfterFailure |
 | REQ-ST3-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-002 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-003 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |

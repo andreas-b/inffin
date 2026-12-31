@@ -20,6 +20,7 @@ import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -218,6 +219,117 @@ public class PipelineService {
         Files.move(input, target, StandardCopyOption.ATOMIC_MOVE);
         statusStore.add(new StageStatus("Stufe2", fileName, "OK", "Nach Sorted verschoben (" + meta.bank() + ", " + meta.type().label() + ")", rel(target)));
         return StageOutcome.OK;
+    }
+
+    public synchronized void retryClarificationWithOllama(String fileName) throws Exception {
+        Path clar = workspace.sortedDir().resolve("_Klaerung_noetig");
+        Path src = clar.resolve(fileName).normalize();
+        if (!src.startsWith(clar) || !Files.exists(src) || !Files.isRegularFile(src)) {
+            throw new IllegalArgumentException("Datei nicht gefunden");
+        }
+        statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Retry gestartet: erneuter Ollama-Versuch für " + fileName, null));
+
+        String text;
+        try {
+            text = pdfTextExtractor.extractText(src);
+        } catch (Exception e) {
+            updateClarificationSidecarMessage(src, "Retry fehlgeschlagen: PDF konnte nicht gelesen werden: " + safeMsg(e));
+            statusStore.add(new StageStatus("Stufe2", fileName, "FEHLER", "Retry fehlgeschlagen: PDF konnte nicht gelesen werden: " + safeMsg(e), rel(src)));
+            return;
+        }
+
+        MappingService.ExtractionResult base = metadataExtractor.extractResult(text, fileName);
+        DocumentMetadata meta = base.metadata();
+        boolean hasUsableMapping = base.profileId() != null && !isIncomplete(meta) && !mappingService.isLowConfidence(base);
+        if (!hasUsableMapping) {
+            statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Kein eindeutiges Mapping vorhanden für " + fileName + " - Mapping wird mit Ollama angelegt/optimiert.", null));
+            OllamaService.MetadataExtraction llm = ollamaService.extractMetadataFromDocument(text, fileName);
+            if (!llm.ok()) {
+                String reason = "Mapping konnte nicht mit Ollama erstellt werden: " + llm.error();
+                updateClarificationSidecarMessage(src, reason);
+                statusStore.add(new StageStatus("Stufe2", fileName, "KLAERUNG_NOETIG", reason, rel(src)));
+                return;
+            }
+            AccountType llmType = AccountType.fromLabel(llm.type());
+            LocalDate llmDate = parseIsoDateSafe(llm.statementDate());
+            if (llmType == null || llmDate == null || isBlank(llm.bank()) || isBlank(llm.iban()) || isBlank(llm.accountHolder())) {
+                String reason = "Mapping konnte nicht mit Ollama erstellt werden: unvollständiges/ungültiges Ergebnis.";
+                updateClarificationSidecarMessage(src, reason);
+                statusStore.add(new StageStatus("Stufe2", fileName, "KLAERUNG_NOETIG", reason, rel(src)));
+                return;
+            }
+            meta = new DocumentMetadata(llm.bank(), llmType, llm.iban(), llm.accountHolder(), llmDate, fileName, "OLLAMA_RETRY");
+            try {
+                MappingService.ProfileSummary snap = mappingService.learnFromConfirmation(text, fileName,
+                        llm.bank(), llm.type(), llm.iban(), llm.accountHolder(), llmDate);
+                statusStore.add(new StageStatus("Stufe2", fileName, "OK",
+                        "Mapping wurde mit Hilfe von Ollama erfolgreich erstellt/aktualisiert: " + snap.id() + " v" + snap.version(), null));
+            } catch (Exception e) {
+                statusStore.add(new StageStatus("Stufe2", fileName, "WARN", "Ollama-Mapping konnte nicht gespeichert werden: " + safeMsg(e), null));
+            }
+        } else {
+            statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Vorhandenes Mapping wird für Retry verwendet: " + base.profileId() + " v" + base.profileVersion(), null));
+            meta = base.metadata();
+        }
+
+        statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Ollama-Validierung gestartet für " + fileName, null));
+        OllamaService.MetadataValidation validation = ollamaService.validateMetadata(text, fileName,
+                n(meta.bank()), meta.type() != null ? meta.type().label() : "", n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()));
+        if (!validation.ok() || !validation.valid()) {
+            String reason = "Ollama-Validierung fehlgeschlagen: " + (validation.error() != null ? validation.error() : validation.reason());
+            updateClarificationSidecarMessage(src, reason);
+            statusStore.add(new StageStatus("Stufe2", fileName, "KLAERUNG_NOETIG", reason, rel(src)));
+            return;
+        }
+        if (validation.correctedDate() != null && !validation.correctedDate().isBlank() && !validation.correctedDate().equals(fmtDate(meta.statementDate()))) {
+            LocalDate corrected = parseIsoDateSafe(validation.correctedDate());
+            if (corrected != null) {
+                meta = new DocumentMetadata(meta.bank(), meta.type(), meta.iban(), meta.accountHolder(), corrected, fileName, meta.confidenceNote());
+                statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Ollama-Validierung: Datum auf " + corrected + " korrigiert.", null));
+            }
+        }
+        statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Ollama-Validierung erfolgreich: Sortierdaten bestätigt.", null));
+
+        Path targetDir = workspace.sortedDir()
+                .resolve(NameNormalizer.normalizeSegment(meta.bank()))
+                .resolve(meta.type().label())
+                .resolve(NameNormalizer.normalizeIban(meta.iban()) + "_" + NameNormalizer.normalizeSegment(meta.accountHolder()));
+        Files.createDirectories(targetDir);
+        String ext = extension(fileName);
+        String date = meta.statementDate().format(ISO);
+        String baseName = NameNormalizer.normalizeIban(meta.iban()) + "_" + date;
+        Path target = targetDir.resolve(baseName + ext);
+        if (Files.exists(target)) {
+            String existingHash = HashUtil.sha256(target);
+            String newHash = HashUtil.sha256(src);
+            if (existingHash.equals(newHash)) {
+                Files.deleteIfExists(src);
+            } else {
+                target = nextConflict(targetDir, baseName, ext);
+                Files.move(src, target, StandardCopyOption.ATOMIC_MOVE);
+            }
+        } else {
+            Files.move(src, target, StandardCopyOption.ATOMIC_MOVE);
+        }
+        Files.deleteIfExists(src.resolveSibling(fileName + ".meta.json"));
+        statusStore.add(new StageStatus("Stufe2", fileName, "OK", "Retry erfolgreich: automatisch einsortiert", rel(target)));
+    }
+
+    private void updateClarificationSidecarMessage(Path pdf, String message) {
+        try {
+            Path side = pdf.resolveSibling(pdf.getFileName().toString() + ".meta.json");
+            Map<String, Object> node;
+            if (Files.exists(side)) {
+                node = mapper.readValue(side.toFile(), new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            } else {
+                node = new LinkedHashMap<>();
+                node.put("file", pdf.getFileName().toString());
+            }
+            node.put("reason", message);
+            node.put("lastAttempt", Instant.now().toString());
+            FileUtil.writeAtomically(side, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(node));
+        } catch (Exception ignored) {
+        }
     }
 
     private void moveToClarification(Path input, String reason, MappingService.ExtractionResult result, String text) throws IOException {

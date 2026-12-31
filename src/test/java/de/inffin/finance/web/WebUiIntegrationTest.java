@@ -79,7 +79,8 @@ class WebUiIntegrationTest {
                 .andExpect(content().string(containsString("Demo-Daten laden")))
                 .andExpect(content().string(containsString("Letzter Scan")))
                 .andExpect(content().string(containsString("Letzter Lauf")))
-                .andExpect(content().string(containsString("Backup herunterladen")));
+                .andExpect(content().string(containsString("Backup herunterladen")))
+                .andExpect(content().string(containsString("v"))); // Versionsanzeige im Header
     }
 
     @Test

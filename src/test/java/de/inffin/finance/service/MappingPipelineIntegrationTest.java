@@ -75,6 +75,50 @@ class MappingPipelineIntegrationTest {
         }
     }
 
+    @Test
+    void clarificationRetry_usesOllamaAgainAndSortsAfterFailure() throws Exception {
+        try (MockOllama mock = new MockOllama()) {
+            AppProperties props = new AppProperties();
+            props.setWorkdir(tempDir.toString());
+            WorkspaceService workspace = new WorkspaceService(props);
+            workspace.init();
+            StatusStore statusStore = new StatusStore();
+            PdfTextExtractor extractor = new PdfTextExtractor();
+            MappingService mappingService = new MappingService(workspace);
+            MetadataExtractor metadataExtractor = new MetadataExtractor(mappingService);
+            props.setOllamaEndpoint(mock.endpoint());
+            props.setOllamaModel("mock");
+            OllamaService ollamaService = new OllamaService(props);
+            OverridesService overridesService = new OverridesService(workspace);
+            PipelineService pipeline = new PipelineService(workspace, extractor, metadataExtractor, statusStore, ollamaService, overridesService, mappingService);
+
+            mock.setFailExtraction(true);
+            writePdf(workspace.inputDir().resolve("retry_case.pdf"), List.of(
+                    "Sonderauszug", "ohne klare Labels"
+            ));
+            PipelineService.PipelineRunSummary s1 = pipeline.runPipeline("test");
+            assertEquals(1, s1.processed());
+            Path clar = workspace.sortedDir().resolve("_Klaerung_noetig").resolve("retry_case.pdf");
+            assertTrue(Files.exists(clar), "Fehlgeschlagene Ollama-Extraktion muss in Klärung landen");
+            assertTrue(statusStore.all().stream().anyMatch(s -> s.getMessage() != null && s.getMessage().contains("Ollama konnte kein tragfähiges Mapping erstellen")));
+
+            mock.setFailExtraction(false);
+            // Für Retry braucht der Mock genug Infos aus dem PDF-Text; wir legen ein klareres PDF in Klärung ab
+            Files.deleteIfExists(clar);
+            Files.deleteIfExists(clar.resolveSibling("retry_case.pdf.meta.json"));
+            writePdf(workspace.sortedDir().resolve("_Klaerung_noetig").resolve("retry_case.pdf"), List.of(
+                    "Bank: Demo Bank", "Kontotyp: Giro", "IBAN: DE00111122223333444455", "Kontoinhaber: Max Mustermann", "Erstellt am: 2026-03-31"
+            ));
+            pipeline.retryClarificationWithOllama("retry_case.pdf");
+
+            assertFalse(Files.exists(workspace.sortedDir().resolve("_Klaerung_noetig").resolve("retry_case.pdf")));
+            try (Stream<Path> sorted = Files.walk(workspace.sortedDir())) {
+                assertTrue(sorted.anyMatch(p -> p.getFileName().toString().equals("DE00111122223333444455_2026-03-31.pdf")));
+            }
+            assertTrue(statusStore.all().stream().anyMatch(s -> s.getMessage() != null && s.getMessage().contains("Retry erfolgreich")));
+        }
+    }
+
     private static void writePdf(Path out, List<String> lines) throws Exception {
         Files.createDirectories(out.getParent());
         try (PDDocument doc = new PDDocument()) {

@@ -103,6 +103,17 @@ public class DashboardController {
         }
         return "redirect:/stage?name=sorted";
     }
+    @PostMapping("/clarification/retry")
+    public String retryClarification(@RequestParam String fileName, RedirectAttributes ra) {
+        try {
+            pipelineService.retryClarificationWithOllama(fileName);
+            ra.addFlashAttribute("message", "Retry ausgeführt für " + fileName + ". Bitte Status prüfen.");
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Retry fehlgeschlagen: " + e.getMessage());
+        }
+        return "redirect:/stage?name=sorted";
+    }
+
     @PostMapping("/rebuild")
     public String rebuild(RedirectAttributes ra) {
         try {

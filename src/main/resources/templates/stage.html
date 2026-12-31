@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-    <div><strong>Inffin Finance</strong></div>
+    <div><strong>Inffin Finance</strong> <span class="small muted" style="margin-left:8px;">v<span th:text="${appVersion}"></span></span></div>
     <nav style="margin-top:8px;">
         <a href="/">Übersicht</a>
         <a href="/stage?name=input">Input</a>
@@ -22,6 +22,7 @@
     </nav>
 </header>
 <main>
+    <div th:if="${message}" class="msg" th:text="${message}"></div>
     <h2>Stufe: <span th:text="${stageName}"></span></h2>
     <p class="muted">Basis: <code th:text="${base}"></code></p>
 
@@ -36,6 +37,11 @@
             </div>
             <div class="small muted" th:text="${c.reason}"></div>
             <div class="small muted">Konfidenz: <span th:text="${#numbers.formatDecimal(c.confidence,1,2)}"></span></div>
+            <form method="post" action="/clarification/retry" style="margin-top:8px;">
+                <input type="hidden" name="fileName" th:value="${c.fileName}">
+                <button type="submit" class="secondary">Erneut mit Ollama einsortieren</button>
+                <span class="small muted">Erstellt/optimiert Mapping per lokalem Ollama und versucht automatische Einsortierung erneut.</span>
+            </form>
             <form method="post" action="/clarification/resolve" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:end;">
                 <input type="hidden" name="fileName" th:value="${c.fileName}">
                 <label>Bank<input type="text" name="bank" th:value="${c.bank}" required></label>

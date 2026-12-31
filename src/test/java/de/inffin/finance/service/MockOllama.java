@@ -14,6 +14,11 @@ public final class MockOllama implements AutoCloseable {
     private final HttpServer server;
     private final String endpoint;
     private final ObjectMapper mapper = new ObjectMapper();
+    private volatile boolean failExtraction = false;
+    private volatile boolean failValidation = false;
+
+    public void setFailExtraction(boolean v) { this.failExtraction = v; }
+    public void setFailValidation(boolean v) { this.failValidation = v; }
 
     public MockOllama() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -45,15 +50,17 @@ public final class MockOllama implements AutoCloseable {
 
     private String responseForPrompt(String prompt) {
         if (prompt.contains("Prüfe, ob die extrahierten Kontoauszug-Metadaten")) {
-            // Validierung: bestätige Kandidat; wenn Datum offensichtlich falsch (1990) korrigiere nicht.
-            boolean valid = !prompt.contains("auszugserstellungsdatum=1990-01-01");
+            boolean valid = !failValidation && !prompt.contains("auszugserstellungsdatum=1990-01-01");
             String correctedDate = "";
             boolean dateOk = valid;
-            return "{\"valid\":" + valid + ",\"konfidenz\":0.95,\"begruendung\":\"Metadaten stimmen mit Dokument überein.\","
+            return "{\"valid\":" + valid + ",\"konfidenz\":0.95,\"begruendung\":\"" + (valid ? "Metadaten stimmen mit Dokument überein." : "Validierung fehlgeschlagen.") + "\","
                     + "\"datum_korrekt\":" + dateOk + ",\"iban_korrekt\":true,\"bank_korrekt\":true,\"kontotyp_korrekt\":true,\"kontoinhaber_korrekt\":true,"
                     + "\"korrigiertes_auszugserstellungsdatum\":\"" + correctedDate + "\"}";
         }
         if (prompt.contains("Du extrahierst Metadaten aus einem lokalen Kontoauszug-PDF-Text")) {
+            if (failExtraction) {
+                return "{\"bank\":\"\",\"kontotyp\":\"\",\"iban\":\"\",\"kontoinhaber\":\"\",\"auszugserstellungsdatum\":\"\",\"konfidenz\":0.1,\"begruendung\":\"unsicher\"}";
+            }
             String type = extractLabel(prompt, "Kontotyp", "Kontoart", "Typ");
             if (type.isBlank()) type = prompt.contains("Tagesgeld") ? "Tagesgeld" : (prompt.contains("Festgeld") ? "Festgeld" : (prompt.contains("Depot") ? "Depot" : "Giro"));
             String bank = extractLabel(prompt, "Bank", "Institut");
