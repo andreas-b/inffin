@@ -136,18 +136,61 @@ public class PipelineService {
 
         MappingService.ExtractionResult result = metadataExtractor.extractResult(text, fileName);
         DocumentMetadata meta = result.metadata();
-        if (result.profileId() != null) {
+        boolean hasUsableMapping = result.profileId() != null && !isIncomplete(meta) && !mappingService.isLowConfidence(result);
+        if (hasUsableMapping) {
             statusStore.add(new StageStatus("Stufe2", fileName, "INFO",
                     "Mapping-Profil angewendet: " + result.profileId() + " v" + result.profileVersion()
                             + " (Konfidenz " + String.format(Locale.US, "%.2f", result.confidence()) + ")", null));
+        } else {
+            statusStore.add(new StageStatus("Stufe2", fileName, "INFO",
+                    "Kein eindeutiges Mapping vorhanden für " + fileName + " - Ollama-Auswertung wird gestartet.", null));
+            OllamaService.MetadataExtraction llm = ollamaService.extractMetadataFromDocument(text, fileName);
+            if (!llm.ok()) {
+                String reason = "Klaerung noetig: " + llm.error()
+                        + (llm.reason() == null || llm.reason().isBlank() ? "" : " | " + llm.reason());
+                moveToClarification(input, reason, result, text);
+                statusStore.add(new StageStatus("Stufe2", fileName, "KLAERUNG_NOETIG", "Ollama konnte kein tragfähiges Mapping erstellen: " + llm.error(), null));
+                return StageOutcome.CLARIFICATION;
+            }
+            AccountType llmType = AccountType.fromLabel(llm.type());
+            LocalDate llmDate = parseIsoDateSafe(llm.statementDate());
+            if (llmType == null || llmDate == null || isBlank(llm.bank()) || isBlank(llm.iban()) || isBlank(llm.accountHolder())) {
+                String reason = "Klaerung noetig: Ollama-Ergebnis unvollständig/ungültig.";
+                moveToClarification(input, reason, result, text);
+                return StageOutcome.CLARIFICATION;
+            }
+            meta = new DocumentMetadata(llm.bank(), llmType, llm.iban(), llm.accountHolder(), llmDate, fileName, "OLLAMA");
+            result = new MappingService.ExtractionResult(meta, llm.confidence(), result.profileId(), result.profileVersion(), result.recognizedFields(), "Ollama-Extraktion");
+            try {
+                MappingService.ProfileSummary snap = mappingService.learnFromConfirmation(text, fileName,
+                        llm.bank(), llm.type(), llm.iban(), llm.accountHolder(), llmDate);
+                statusStore.add(new StageStatus("Stufe2", fileName, "OK",
+                        "Mapping wurde mit Hilfe von Ollama erfolgreich erstellt: " + snap.id() + " v" + snap.version(), null));
+                result = new MappingService.ExtractionResult(meta, Math.max(llm.confidence(), 0.8), snap.id(), snap.version(), result.recognizedFields(), "Ollama-Extraktion + Mapping erstellt");
+            } catch (Exception e) {
+                statusStore.add(new StageStatus("Stufe2", fileName, "WARN", "Ollama-Mapping konnte nicht gespeichert werden: " + safeMsg(e), null));
+            }
         }
-        if (isIncomplete(meta) || mappingService.isLowConfidence(result)) {
-            String reason = "Klaerung noetig (Konfidenz " + String.format(Locale.US, "%.2f", result.confidence()) + "): "
-                    + describeMissing(meta);
-            if (result.reason() != null && !result.reason().isBlank()) reason += " | " + result.reason();
+
+        statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Ollama-Validierung gestartet für " + fileName, null));
+        OllamaService.MetadataValidation validation = ollamaService.validateMetadata(text, fileName,
+                n(meta.bank()), meta.type() != null ? meta.type().label() : "", n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()));
+        if (!validation.ok() || !validation.valid()) {
+            String reason = "Klaerung noetig: Ollama-Validierung fehlgeschlagen - " + (validation.error() != null ? validation.error() : validation.reason());
             moveToClarification(input, reason, result, text);
+            statusStore.add(new StageStatus("Stufe2", fileName, "KLAERUNG_NOETIG",
+                    "Ollama-Validierung nicht bestanden: " + (validation.error() != null ? validation.error() : validation.reason()), null));
             return StageOutcome.CLARIFICATION;
         }
+        // Falls Ollama ein korrigiertes Datum eindeutig nennt, nur bei gültigem ISO-Datum übernehmen und erneut als bestätigt behandeln.
+        if (validation.correctedDate() != null && !validation.correctedDate().isBlank() && !validation.correctedDate().equals(fmtDate(meta.statementDate()))) {
+            LocalDate corrected = parseIsoDateSafe(validation.correctedDate());
+            if (corrected != null) {
+                meta = new DocumentMetadata(meta.bank(), meta.type(), meta.iban(), meta.accountHolder(), corrected, fileName, meta.confidenceNote());
+                statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Ollama-Validierung: Datum auf " + corrected + " korrigiert.", null));
+            }
+        }
+        statusStore.add(new StageStatus("Stufe2", fileName, "INFO", "Ollama-Validierung erfolgreich: Sortierdaten bestätigt.", null));
 
         Path targetDir = workspace.sortedDir()
                 .resolve(NameNormalizer.normalizeSegment(meta.bank()))
@@ -809,6 +852,17 @@ public class PipelineService {
     private String nvl(String v, String def) { return (v == null || v.isBlank()) ? def : v; }
     private String fmtNum(double v) { return String.format(Locale.US, "%.2f", v); }
     private String safeMsg(Exception e) { String m = e.getMessage(); return m == null ? e.getClass().getSimpleName() : e.getClass().getSimpleName() + ": " + m; }
+
+    private boolean isBlank(String s) { return s == null || s.isBlank(); }
+
+    private LocalDate parseIsoDateSafe(String s) {
+        try {
+            if (s == null || s.isBlank()) return null;
+            return LocalDate.parse(s.trim());
+        } catch (Exception e) {
+            return null;
+        }
+    }
     private String rel(Path p) { try { return workspace.baseDir().relativize(p.toAbsolutePath().normalize()).toString(); } catch (Exception e) { return p.toString(); } }
     private String get(org.apache.commons.csv.CSVRecord r, String col) { return r.isMapped(col) && r.get(col) != null ? r.get(col) : ""; }
     private String[] splitSemi(String line) { return line.split(";", -1); }

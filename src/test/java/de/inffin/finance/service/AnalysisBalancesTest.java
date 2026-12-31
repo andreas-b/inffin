@@ -19,24 +19,26 @@ class AnalysisBalancesTest {
 
     @Test
     void interpretedSaldoDrivesInterestWealthAndForecasts() throws Exception {
-        AppProperties props = new AppProperties();
-        props.setWorkdir(tempDir.toString());
-        props.setOllamaEndpoint("");
-        WorkspaceService workspace = new WorkspaceService(props);
-        workspace.init();
+        try (MockOllama mock = new MockOllama()) {
+            AppProperties props = new AppProperties();
+            props.setWorkdir(tempDir.toString());
+            props.setOllamaEndpoint(mock.endpoint());
+            props.setOllamaModel("mock");
+            WorkspaceService workspace = new WorkspaceService(props);
+            workspace.init();
 
-        StatusStore statusStore = new StatusStore();
-        PdfTextExtractor extractor = new PdfTextExtractor();
-        MappingService mappingService = new MappingService(workspace);
-        MetadataExtractor metadataExtractor = new MetadataExtractor(mappingService);
-        OllamaService ollamaService = new OllamaService(props);
-        OverridesService overridesService = new OverridesService(workspace);
-        PipelineService pipeline = new PipelineService(workspace, extractor, metadataExtractor, statusStore,
-                ollamaService, overridesService, mappingService);
-        AnalysisService analysis = new AnalysisService(workspace, overridesService);
+            StatusStore statusStore = new StatusStore();
+            PdfTextExtractor extractor = new PdfTextExtractor();
+            MappingService mappingService = new MappingService(workspace);
+            MetadataExtractor metadataExtractor = new MetadataExtractor(mappingService);
+            OllamaService ollamaService = new OllamaService(props);
+            OverridesService overridesService = new OverridesService(workspace);
+            PipelineService pipeline = new PipelineService(workspace, extractor, metadataExtractor, statusStore,
+                    ollamaService, overridesService, mappingService);
+            AnalysisService analysis = new AnalysisService(workspace, overridesService);
 
-        new DemoDataService(workspace).seedDemoInput();
-        pipeline.runPipeline("test");
+            new DemoDataService(workspace).seedDemoInput();
+            pipeline.runPipeline("test");
 
         // Interpreted enthaelt die Saldenbasis (Spec-Schema A)
         Path interpretedBooking = findCsv(workspace.interpretedDir(), "_bestaende.csv");
@@ -80,23 +82,26 @@ class AnalysisBalancesTest {
         // REQ-AN-001: Depot-Umsaetze sind zeitraumgefiltert auswertbar
         assertEquals(2, analysis.readInterpretedDepotUmsatz(null, null).size());
         assertEquals(1, analysis.readInterpretedDepotUmsatz(LocalDate.of(2026, 3, 1), to).size());
+        }
     }
 
     @Test
     void manualRateChangesAreShownSegmentedAndRetroactively() throws Exception {
-        AppProperties props = new AppProperties();
-        props.setWorkdir(tempDir.toString());
-        props.setOllamaEndpoint("");
-        WorkspaceService workspace = new WorkspaceService(props);
-        workspace.init();
+        try (MockOllama mock = new MockOllama()) {
+            AppProperties props = new AppProperties();
+            props.setWorkdir(tempDir.toString());
+            props.setOllamaEndpoint(mock.endpoint());
+            props.setOllamaModel("mock");
+            WorkspaceService workspace = new WorkspaceService(props);
+            workspace.init();
 
-        OverridesService overridesService = new OverridesService(workspace);
-        AnalysisService analysis = new AnalysisService(workspace, overridesService);
-        new DemoDataService(workspace).seedDemoInput();
-        PipelineService pipeline = new PipelineService(workspace, new PdfTextExtractor(),
-                new MetadataExtractor(new MappingService(workspace)), new StatusStore(),
-                new OllamaService(props), overridesService, new MappingService(workspace));
-        pipeline.runPipeline("test");
+            OverridesService overridesService = new OverridesService(workspace);
+            AnalysisService analysis = new AnalysisService(workspace, overridesService);
+            new DemoDataService(workspace).seedDemoInput();
+            PipelineService pipeline = new PipelineService(workspace, new PdfTextExtractor(),
+                    new MetadataExtractor(new MappingService(workspace)), new StatusStore(),
+                    new OllamaService(props), overridesService, new MappingService(workspace));
+            pipeline.runPipeline("test");
 
         String iban = "DE00777766665555444433";
         overridesService.addRateEntry(iban, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 2, 28), 2.0);
@@ -108,6 +113,7 @@ class AnalysisBalancesTest {
         assertEquals(2, row.segments().size(), "Zinswechsel muss segmentiert ausgewiesen werden");
         assertTrue(row.rateNote().contains("Zinswechsel"));
         assertEquals(2.28, row.ratePa(), 0.05, "Effektiver Zinssatz aus Buchungen bleibt sichtbar");
+        }
     }
 
     private Path findCsv(Path dir, String excludeSuffix) throws Exception {

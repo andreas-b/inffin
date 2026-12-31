@@ -1,7 +1,9 @@
 package de.inffin.finance.web;
 
 import de.inffin.finance.service.DemoDataService;
+import de.inffin.finance.service.MockOllama;
 import de.inffin.finance.service.WorkspaceService;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,6 +31,8 @@ class WebUiIntegrationTest {
     @TempDir
     static Path tempDir;
 
+    static MockOllama mockOllama;
+
     @Autowired
     MockMvc mockMvc;
 
@@ -39,11 +43,18 @@ class WebUiIntegrationTest {
     DemoDataService demoDataService;
 
     @DynamicPropertySource
-    static void props(DynamicPropertyRegistry registry) {
+    static void props(DynamicPropertyRegistry registry) throws Exception {
+        mockOllama = new MockOllama();
         registry.add("inffin.workdir", () -> tempDir.toString());
         registry.add("inffin.demo-mode", () -> "true"); // REQ-QA-003: Demo isoliert
         registry.add("inffin.scan-interval-seconds", () -> "3600");
-        registry.add("inffin.ollama-endpoint", () -> "");
+        registry.add("inffin.ollama-endpoint", () -> mockOllama.endpoint());
+        registry.add("inffin.ollama-model", () -> "mock");
+    }
+
+    @AfterAll
+    static void stopMock() {
+        if (mockOllama != null) mockOllama.close();
     }
 
     @BeforeEach
@@ -161,7 +172,7 @@ class WebUiIntegrationTest {
                 .andExpect(content().string(containsString("Gesamtvermögen (Stichtag)")))
                 .andExpect(content().string(containsString("Vermögensprognose in 1 Jahr")))
                 .andExpect(content().string(containsString("Depot-Umsätze (gefiltert)")))
-                .andExpect(content().string(containsString("nicht erreichbar")))
+                .andExpect(content().string(containsString("erreichbar")))
                 .andReturn();
         String html = result.getResponse().getContentAsString();
         assertEquals(1, html.split("Einnahmen / Ausgaben / Netto pro Monat", -1).length - 1,
@@ -287,10 +298,10 @@ class WebUiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("Zinssatz-Historie")));
 
-        // Freier Chat nur lokal: ohne konfigurierten lokalen Endpoint keine externe Anfrage (REQ-LLM-001/003/007)
+        // Freier Chat nur lokal: Anfrage geht an lokalen Mock-Endpunkt (REQ-LLM-001/003/007)
         mockMvc.perform(post("/analysis/ask").param("preset", "gesamt").param("question", "Zusammenfassung?"))
                 .andExpect(status().is3xxRedirection())
-                .andExpect(flash().attribute("llmAnswer", containsString("Ollama nicht konfiguriert")));
+                .andExpect(flash().attribute("llmAnswer", containsString("Mock-Antwort")));
     }
 
     private long countFiles(Path dir, String suffix) throws Exception {

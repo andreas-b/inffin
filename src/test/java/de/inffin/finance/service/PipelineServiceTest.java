@@ -17,22 +17,24 @@ class PipelineServiceTest {
 
     @Test
     void demoEndToEndCreatesSortedConvertedAndInterpreted() throws Exception {
-        AppProperties props = new AppProperties();
-        props.setWorkdir(tempDir.toString());
-        props.setDemoMode(false);
+        try (MockOllama mock = new MockOllama()) {
+            AppProperties props = new AppProperties();
+            props.setWorkdir(tempDir.toString());
+            props.setDemoMode(false);
 
-        WorkspaceService workspace = new WorkspaceService(props);
-        workspace.init();
+            WorkspaceService workspace = new WorkspaceService(props);
+            workspace.init();
 
-        StatusStore statusStore = new StatusStore();
-        PdfTextExtractor extractor = new PdfTextExtractor();
-        MappingService mappingService = new MappingService(workspace);
-        MetadataExtractor metadataExtractor = new MetadataExtractor(mappingService);
-        DemoDataService demo = new DemoDataService(workspace);
-        props.setOllamaEndpoint(""); // no external/local ollama in tests
-        OllamaService ollamaService = new OllamaService(props);
-        OverridesService overridesService = new OverridesService(workspace);
-        PipelineService pipeline = new PipelineService(workspace, extractor, metadataExtractor, statusStore, ollamaService, overridesService, mappingService);
+            StatusStore statusStore = new StatusStore();
+            PdfTextExtractor extractor = new PdfTextExtractor();
+            MappingService mappingService = new MappingService(workspace);
+            MetadataExtractor metadataExtractor = new MetadataExtractor(mappingService);
+            DemoDataService demo = new DemoDataService(workspace);
+            props.setOllamaEndpoint(mock.endpoint());
+            props.setOllamaModel("mock");
+            OllamaService ollamaService = new OllamaService(props);
+            OverridesService overridesService = new OverridesService(workspace);
+            PipelineService pipeline = new PipelineService(workspace, extractor, metadataExtractor, statusStore, ollamaService, overridesService, mappingService);
 
         int created = demo.seedDemoInput();
         assertEquals(3, created);
@@ -70,5 +72,6 @@ class PipelineServiceTest {
         assertEquals(0, summary2.processed());
         assertEquals(0, summary2.converted());
         assertEquals(0, summary2.interpreted());
+        }
     }
 }

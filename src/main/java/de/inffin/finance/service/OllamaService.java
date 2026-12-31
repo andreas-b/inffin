@@ -12,6 +12,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Locale;
 import java.util.Set;
 
 @Service
@@ -161,6 +162,139 @@ public class OllamaService {
     private boolean isValidCategory(String kat) {
         return kat != null && !kat.isBlank() && kat.length() <= 60
                 && kat.matches("[\\p{L}\\p{N}/&+ .-]+") && !kat.contains("..");
+    }
+
+    public record MetadataExtraction(String bank, String type, String iban, String accountHolder,
+                                     String statementDate, double confidence, String reason, String error) {
+        public boolean ok() { return error == null; }
+        public static MetadataExtraction fail(String err) { return new MetadataExtraction("", "", "", "", "", 0.0, "", err); }
+    }
+
+    public record MetadataValidation(boolean valid, boolean ok, double confidence, String reason,
+                                     String correctedDate, String error) {
+        public static MetadataValidation fail(String err) { return new MetadataValidation(false, false, 0.0, "", null, err); }
+    }
+
+    /**
+     * REQ-ST2-006 (erweitert): Lokale Ollama-Extraktion für Stufe 2, wenn Mapping/Heuristik nicht eindeutig ist.
+     * Gibt nur strukturierte Metadaten zurück; keine Rohdaten werden geloggt.
+     */
+    public MetadataExtraction extractMetadataFromDocument(String pdfText, String fileName) {
+        String endpoint = props.getOllamaEndpoint();
+        String model = props.getOllamaModel();
+        if (endpoint == null || endpoint.isBlank()) return MetadataExtraction.fail("Ollama nicht konfiguriert (lokaler Endpoint fehlt)");
+        if (model == null || model.isBlank()) return MetadataExtraction.fail("Kein Ollama-Modell konfiguriert");
+        if (!isLocalEndpoint(endpoint)) return MetadataExtraction.fail(blockedEndpointMessage(endpoint));
+        try {
+            String prompt = "Du extrahierst Metadaten aus einem lokalen Kontoauszug-PDF-Text. " +
+                    "Antworte NUR als JSON mit Feldern: bank, kontotyp, iban, kontoinhaber, auszugserstellungsdatum, konfidenz, begruendung. " +
+                    "kontotyp muss genau einer sein von: Giro, Verrechnungskonto, Tagesgeld, Festgeld, Depot. " +
+                    "auszugserstellungsdatum muss ISO-Format YYYY-MM-DD haben (Erstellungsdatum des Auszugs, nicht Buchungsdatum). " +
+                    "Wenn unsicher: leeres Feld setzen und konfidenz niedrig. " +
+                    "Dateiname: " + safe(fileName) + "\nDokumenttext:\n" + truncate(pdfText, 6000);
+            String responseText = generateJson(endpoint, model, prompt, 45);
+            JsonNode json = mapper.readTree(responseText);
+            if (!json.isObject()) return MetadataExtraction.fail("Ungueltige LLM-Antwort (kein JSON-Objekt)");
+            String bank = text(json, "bank", "");
+            String type = text(json, "kontotyp", "");
+            String iban = normalizeIban(text(json, "iban", ""));
+            String holder = text(json, "kontoinhaber", "");
+            String date = normalizeIsoDate(text(json, "auszugserstellungsdatum", ""));
+            JsonNode confNode = json.path("konfidenz");
+            double conf = confNode.isNumber() ? Math.max(0.0, Math.min(1.0, confNode.asDouble())) : 0.0;
+            String reason = text(json, "begruendung", "");
+            if (bank.isBlank() || type.isBlank() || iban.isBlank() || holder.isBlank() || date.isBlank()) {
+                return new MetadataExtraction(bank, type, iban, holder, date, conf, reason,
+                        "Ollama-Extraktion unvollständig (Pflichtfelder fehlen)");
+            }
+            if (!isAllowedType(type)) return new MetadataExtraction(bank, type, iban, holder, date, conf, reason, "Ungueltiger Kontotyp aus Ollama");
+            if (!iban.matches("[A-Z]{2}[0-9A-Z]{10,32}")) return new MetadataExtraction(bank, type, iban, holder, date, conf, reason, "Ungueltige IBAN aus Ollama");
+            return new MetadataExtraction(bank, type, iban, holder, date, conf, reason, null);
+        } catch (Exception e) {
+            return MetadataExtraction.fail("Ollama-Extraktion fehlgeschlagen: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Zwingende lokale Validierung der Sortier-Metadaten gegen den Dokumenttext.
+     */
+    public MetadataValidation validateMetadata(String pdfText, String fileName,
+                                               String bank, String type, String iban, String accountHolder, String statementDate) {
+        String endpoint = props.getOllamaEndpoint();
+        String model = props.getOllamaModel();
+        if (endpoint == null || endpoint.isBlank()) return MetadataValidation.fail("Ollama nicht konfiguriert (lokaler Endpoint fehlt)");
+        if (model == null || model.isBlank()) return MetadataValidation.fail("Kein Ollama-Modell konfiguriert");
+        if (!isLocalEndpoint(endpoint)) return MetadataValidation.fail(blockedEndpointMessage(endpoint));
+        try {
+            String prompt = "Prüfe, ob die extrahierten Kontoauszug-Metadaten zum Dokument passen. " +
+                    "Antworte NUR als JSON mit Feldern: valid (boolean), konfidenz (0-1), begruendung, " +
+                    "datum_korrekt (boolean), iban_korrekt (boolean), bank_korrekt (boolean), kontotyp_korrekt (boolean), kontoinhaber_korrekt (boolean), " +
+                    "korrigiertes_auszugserstellungsdatum (YYYY-MM-DD oder leer). " +
+                    "Wichtig: auszugserstellungsdatum muss das Erstellungsdatum/Datum des Kontoauszugs sein, nicht ein beliebiges Buchungsdatum. " +
+                    "Kandidat: bank=" + safe(bank) + ", kontotyp=" + safe(type) + ", iban=" + safe(iban)
+                    + ", kontoinhaber=" + safe(accountHolder) + ", auszugserstellungsdatum=" + safe(statementDate)
+                    + ", dateiname=" + safe(fileName) + "\nDokumenttext:\n" + truncate(pdfText, 6000);
+            String responseText = generateJson(endpoint, model, prompt, 45);
+            JsonNode json = mapper.readTree(responseText);
+            if (!json.isObject()) return MetadataValidation.fail("Ungueltige LLM-Antwort (kein JSON-Objekt)");
+            boolean valid = json.path("valid").asBoolean(false);
+            double conf = json.path("konfidenz").isNumber() ? Math.max(0.0, Math.min(1.0, json.path("konfidenz").asDouble())) : 0.0;
+            String reason = text(json, "begruendung", "");
+            String corrected = normalizeIsoDate(text(json, "korrigiertes_auszugserstellungsdatum", ""));
+            boolean dateOk = json.path("datum_korrekt").asBoolean(valid);
+            boolean ibanOk = json.path("iban_korrekt").asBoolean(valid);
+            boolean bankOk = json.path("bank_korrekt").asBoolean(valid);
+            boolean typeOk = json.path("kontotyp_korrekt").asBoolean(valid);
+            boolean holderOk = json.path("kontoinhaber_korrekt").asBoolean(valid);
+            boolean allOk = valid && dateOk && ibanOk && bankOk && typeOk && holderOk;
+            return new MetadataValidation(allOk, true, conf, reason, corrected.isBlank() ? null : corrected, null);
+        } catch (Exception e) {
+            return MetadataValidation.fail("Ollama-Validierung fehlgeschlagen: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private String generateJson(String endpoint, String model, String prompt, int timeoutSeconds) throws Exception {
+        ObjectNode body = mapper.createObjectNode();
+        body.put("model", model);
+        body.put("stream", false);
+        body.put("prompt", prompt);
+        body.put("format", "json");
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(endpoint.replaceAll("/$", "") + "/api/generate"))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                .build();
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new IllegalStateException("HTTP " + resp.statusCode());
+        }
+        JsonNode root = mapper.readTree(resp.body());
+        return root.path("response").asText("");
+    }
+
+    private String truncate(String s, int max) {
+        if (s == null) return "";
+        String t = s.trim();
+        return t.length() <= max ? t : t.substring(0, max);
+    }
+
+    private String normalizeIban(String s) {
+        if (s == null) return "";
+        return s.replaceAll("\\s+", "").toUpperCase(Locale.ROOT).trim();
+    }
+
+    private String normalizeIsoDate(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        if (t.matches("\\d{4}-\\d{2}-\\d{2}")) return t;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{2})\\.(\\d{2})\\.(\\d{4})").matcher(t);
+        if (m.find()) return m.group(3) + "-" + m.group(2) + "-" + m.group(1);
+        return "";
+    }
+
+    private boolean isAllowedType(String type) {
+        return Set.of("Giro", "Verrechnungskonto", "Tagesgeld", "Festgeld", "Depot").contains(type);
     }
 
     public String chat(String systemContext, String userPrompt) {

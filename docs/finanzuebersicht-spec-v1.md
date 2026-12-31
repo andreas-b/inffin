@@ -67,6 +67,8 @@
   - Leere Segmente sind unzulässig; bei leerem Ergebnis wird `Unbekannt` verwendet und der Fall markiert.
 - **REQ-ST2-005:** Dateiname: `<IBAN>_<Datum>.<Dateiendung>`, Datum `YYYY-MM-DD`.
 - **REQ-ST2-006:** Metadaten (`Bank`, `Typ`, `IBAN`, `Kontoinhaber`, `Datum`) werden automatisch aus dem PDF ermittelt (Dokumentinhalt; lokale LLM-Unterstützung erlaubt).
+- **REQ-ST2-010 (Ollama bei uneindeutigem Mapping):** Wenn Metadaten nicht eindeutig anhand vorhandener Mappings/Regeln ausgelesen werden können, wird zwingend das lokale Ollama zur Auswertung genutzt und ein tragfähiges Mapping lokal erstellt/aktualisiert. In der UI sind die Schritte pro Datei sichtbar (z. B. „Kein Mapping vorhanden…“, „Mapping wurde mit Hilfe von Ollama erfolgreich erstellt…“).
+- **REQ-ST2-011 (Ollama-Validierung):** Die für das Einsortieren ermittelten Metadaten werden zwingend lokal per Ollama gegen den Dokumentinhalt validiert (z. B. korrektes Auszugs-Erstellungsdatum, IBAN/Bank/Typ/Kontoinhaber). Ohne erfolgreiche Validierung erfolgt kein falsches Einsortieren, sondern Klärung nötig.
 - **REQ-ST2-007 (Datumsregel):** Verwendetes Datum ist das **Erstellungsdatum des Kontoauszugs**. Fallback-Reihenfolge:
   1. Explizites Feld im Dokument (z. B. „Erstellt am“, „Erstellungsdatum“, „Datum“ des Auszugs im Kopfbereich).
   2. Auszugs-/Abschlussdatum des Dokumentzeitraums (z. B. „Kontoauszug vom …“, Zeitraumende).

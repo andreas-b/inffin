@@ -12,7 +12,7 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ACC-005 | CategoryServiceTest#consolidationUpdatesInterpretedCsvsAndOverrides |
 | REQ-ACC-006 | WorkspaceIsolationTest#demoModeUsesDedicatedDemoDirectoryWithoutMixingProductiveData, WebUiIntegrationTest#demoSeedAndRunProcessesEndToEnd |
 | REQ-ACC-007 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |
-| REQ-ACC-008 | WebUiIntegrationTest#invalidPdfIsMarkedAsClarification, MappingPipelineIntegrationTest#unknownPdfGoesToClarification_thenLearnAndApplyProfileAutomatically |
+| REQ-ACC-008 | WebUiIntegrationTest#invalidPdfIsMarkedAsClarification, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
 | REQ-ACC-009 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ACC-010 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |
 | REQ-ACC-011 | WebUiIntegrationTest#analysisPeriodFilterLimitsBookings, WebUiIntegrationTest#invalidCustomPeriodShowsValidationAndExportCarriesPeriod |
@@ -53,10 +53,10 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-LLM-006 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |
 | REQ-LLM-007 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus, OllamaServiceLocalOnlyTest#onlyLocalEndpointsAreAllowed |
 | REQ-M4L-001 | MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain |
-| REQ-M4L-002 | MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain, MappingPipelineIntegrationTest#unknownPdfGoesToClarification_thenLearnAndApplyProfileAutomatically |
+| REQ-M4L-002 | MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
 | REQ-M4L-003 | MappingServiceTest#applicationLogContainsNoRawFinancialData, LocalOnlyConfigTest#outboundNetworkCodeIsRestrictedToLocalOllamaService |
 | REQ-M4L-004 | MappingServiceTest#profileVersionIncrementsOnUpdateAndCanBeDisabledDeleted |
-| REQ-M4L-005 | MappingServiceTest#lowConfidenceOrUnknownLeadsToClarification, MappingPipelineIntegrationTest#unknownPdfGoesToClarification_thenLearnAndApplyProfileAutomatically |
+| REQ-M4L-005 | MappingServiceTest#lowConfidenceOrUnknownLeadsToClarification, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
 | REQ-M4L-006 | MappingServiceTest#applicationLogContainsNoRawFinancialData, MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain |
 | REQ-OFF-001 | OllamaServiceLocalOnlyTest#onlyLocalEndpointsAreAllowed, LocalOnlyConfigTest#outboundNetworkCodeIsRestrictedToLocalOllamaService |
 | REQ-OFF-002 | OllamaServiceLocalOnlyTest#externalEndpointIsBlockedWithoutNetworkCall, LocalOnlyConfigTest#outboundNetworkCodeIsRestrictedToLocalOllamaService |
@@ -89,10 +89,12 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST2-003 | MetadataExtractorTest#extractsLabeledMetadata |
 | REQ-ST2-004 | NameNormalizerTest#normalizesGermanCharactersAndSpaces, NameNormalizerTest#collapsesSpecialCharacters, NameNormalizerTest#normalizesIban |
 | REQ-ST2-005 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-ST2-006 | MetadataExtractorTest#extractsLabeledMetadata, MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain |
-| REQ-ST2-007 | MetadataExtractorTest#marksIncompleteWhenMissing, MappingPipelineIntegrationTest#unknownPdfGoesToClarification_thenLearnAndApplyProfileAutomatically |
-| REQ-ST2-008 | WebUiIntegrationTest#invalidPdfIsMarkedAsClarification, MappingPipelineIntegrationTest#unknownPdfGoesToClarification_thenLearnAndApplyProfileAutomatically |
+| REQ-ST2-006 | MetadataExtractorTest#extractsLabeledMetadata, MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
+| REQ-ST2-007 | MetadataExtractorTest#marksIncompleteWhenMissing, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
+| REQ-ST2-008 | WebUiIntegrationTest#invalidPdfIsMarkedAsClarification, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
 | REQ-ST2-009 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST2-010 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST2-011 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-002 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-003 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
