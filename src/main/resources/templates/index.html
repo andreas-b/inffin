@@ -17,6 +17,7 @@
         <a href="/stage?name=interpreted">Interpreted</a>
         <a href="/analysis">Auswertung</a>
         <a href="/mappings">Mappings</a>
+        <a href="/categories">Kategorien</a>
     </nav>
 </header>
 <main>
@@ -26,8 +27,11 @@
         <form method="post" action="/run">
             <button type="submit">Verarbeitung jetzt starten</button>
         </form>
-        <form method="post" action="/demo">
-            <button type="submit" class="secondary">Demo-Daten laden & verarbeiten</button>
+        <form method="post" action="/demo" th:if="${demoMode}">
+            <button type="submit" class="secondary">Demo-Daten laden &amp; verarbeiten</button>
+        </form>
+        <form method="post" action="/reinterpret" onsubmit="return confirm('Nur Interpreted wird neu aufgebaut (Converted/Sorted bleiben unverändert). Fortfahren?');">
+            <button type="submit" class="secondary">Neuinterpretation starten</button>
         </form>
         <form method="post" action="/rebuild" onsubmit="return confirm('Converted/Interpreted werden neu aufgebaut. Fortfahren?');">
             <button type="submit" class="secondary">Rebuild (Converted/Interpreted)</button>

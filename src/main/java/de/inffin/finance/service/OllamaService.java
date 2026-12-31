@@ -12,9 +12,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class OllamaService {
+    private static final Set<String> BASELINE_CATEGORIES = Set.of(
+            "Einkommen", "Wohnen", "Versorger", "Lebensmittel", "Mobilität", "Gesundheit",
+            "Versicherungen", "Freizeit", "Shopping", "Abos/Kommunikation", "Steuern",
+            "Kapitalerträge", "Gebühren", "Umbuchung", "Sonstiges");
+    private static final Set<String> ALLOWED_BOOKING_TYPES = Set.of(
+            "Einnahme", "Ausgabe", "Umbuchung", "Zins", "Dividende", "Steuer", "Gebuehr", "Gebühr", "Sonstiges");
+
     private final AppProperties props;
     private final HttpClient client;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -24,10 +32,32 @@ public class OllamaService {
         this.client = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(500)).build();
     }
 
+    /** REQ-OFF-002 / REQ-APP-004 / REQ-LLM-001: outbound LLM traffic is strictly local. */
+    public static boolean isLocalEndpoint(String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) return false;
+        try {
+            URI uri = URI.create(endpoint.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) return false;
+            return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
+                    || "::1".equals(host) || "[::1]".equals(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String blockedEndpointMessage(String endpoint) {
+        return "Ollama-Endpoint nicht erlaubt: nur localhost/127.0.0.1 (konfiguriert: " + endpoint + ").";
+    }
+
     public OllamaStatus status() {
         String endpoint = props.getOllamaEndpoint();
         if (endpoint == null || endpoint.isBlank()) {
             return new OllamaStatus(false, "(nicht konfiguriert)", props.getOllamaModel(), "Kein Ollama-Endpoint konfiguriert.");
+        }
+        if (!isLocalEndpoint(endpoint)) {
+            return new OllamaStatus(false, endpoint, props.getOllamaModel(), blockedEndpointMessage(endpoint));
         }
         try {
             HttpRequest req = HttpRequest.newBuilder()
@@ -60,6 +90,9 @@ public class OllamaService {
         if (model == null || model.isBlank()) {
             return ClassificationResult.fallback("Kein Ollama-Modell konfiguriert");
         }
+        if (!isLocalEndpoint(endpoint)) {
+            return ClassificationResult.fallback(blockedEndpointMessage(endpoint));
+        }
         try {
             String prompt = "Klassifiziere diese Bankbuchung für eine lokale Finanzübersicht. " +
                     "Antworte NUR als JSON mit Feldern: kategorie_haupt, kategorie_unter, buchungstyp, gegenpartei_normalisiert, konfidenz (0-1), begruendung. " +
@@ -84,12 +117,21 @@ public class OllamaService {
             JsonNode root = mapper.readTree(resp.body());
             String responseText = root.path("response").asText("");
             JsonNode json = mapper.readTree(responseText);
-            String kat = text(json, "kategorie_haupt", "Sonstiges");
+            if (!json.isObject()) {
+                return ClassificationResult.fallback("Ungueltige LLM-Antwort (kein JSON-Objekt)");
+            }
+            String kat = text(json, "kategorie_haupt", "");
             String unter = text(json, "kategorie_unter", "");
-            String btyp = text(json, "buchungstyp", bookingType == null || bookingType.isBlank() ? "Sonstiges" : bookingType);
+            String btyp = text(json, "buchungstyp", "");
             String cp = text(json, "gegenpartei_normalisiert", counterparty == null ? "" : counterparty);
-            double conf = json.path("konfidenz").isNumber() ? json.path("konfidenz").asDouble() : 0.6;
+            JsonNode confNode = json.path("konfidenz");
+            double conf = confNode.isNumber() ? Math.max(0.0, Math.min(1.0, confNode.asDouble())) : 0.2;
             String reason = text(json, "begruendung", "");
+            if (!isValidCategory(kat) || !ALLOWED_BOOKING_TYPES.contains(btyp)) {
+                return ClassificationResult.fallback("Ungueltige LLM-Klassifikation (Kategorie oder Buchungstyp)");
+            }
+            // REQ-CAT-002: new categories are allowed but treated as uncertain proposals.
+            if (!BASELINE_CATEGORIES.contains(kat)) conf = Math.min(conf, 0.5);
             return new ClassificationResult(kat, unter, btyp, cp, conf, "llm", model, reason, null);
         } catch (Exception e) {
             return ClassificationResult.fallback("Ollama-Fehler: " + e.getClass().getSimpleName());
@@ -111,9 +153,14 @@ public class OllamaService {
                                       String gegenparteiNormalisiert, double konfidenz, String quelle,
                                       String modell, String begruendung, String error) {
         public static ClassificationResult fallback(String error) {
-            return new ClassificationResult("Sonstiges", "", "Sonstiges", "", 0.2, "regel", "", "", error);
+            return new ClassificationResult("unkategorisiert", "", "Sonstiges", "", 0.2, "regel", "", "", error);
         }
         public boolean ok() { return error == null; }
+    }
+
+    private boolean isValidCategory(String kat) {
+        return kat != null && !kat.isBlank() && kat.length() <= 60
+                && kat.matches("[\\p{L}\\p{N}/&+ .-]+") && !kat.contains("..");
     }
 
     public String chat(String systemContext, String userPrompt) {
@@ -121,6 +168,7 @@ public class OllamaService {
         String model = props.getOllamaModel();
         if (endpoint == null || endpoint.isBlank()) return "Ollama nicht konfiguriert (lokaler Endpoint fehlt).";
         if (model == null || model.isBlank()) return "Kein Ollama-Modell konfiguriert. Bitte in config.yml `inffin.ollama-model` setzen.";
+        if (!isLocalEndpoint(endpoint)) return blockedEndpointMessage(endpoint);
         try {
             ObjectNode body = mapper.createObjectNode();
             body.put("model", model);

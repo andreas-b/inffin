@@ -105,7 +105,8 @@ public class MappingService {
 
         String dateStr = readField(fields, "statementDate", text);
         LocalDate date = parseDateWithProfile(dateStr, profile);
-        if (date == null) date = parseDateWithProfile(findAnyDate(text), profile);
+        // REQ-ST2-007: nur explizites Erstellungs- bzw. Abschlussdatum, kein Raten aus beliebigen Zeilen
+        if (date == null) date = parseDateWithProfile(findLabel(text, "Zeitraumende", "Abschlussdatum", "Kontoauszug bis"), profile);
         recognized.put("statementDate", date != null ? date.toString() : nvl(dateStr));
 
         DocumentMetadata meta = new DocumentMetadata(bank, type, iban, holder, date, fileName, null);
@@ -121,7 +122,7 @@ public class MappingService {
         String typeStr = findLabel(text, "Kontotyp", "Kontoart", "Typ");
         String iban = findLabel(text, "IBAN");
         String holder = findLabel(text, "Kontoinhaber", "Inhaber", "Name");
-        String dateStr = findLabel(text, "Erstellt am", "Erstellungsdatum", "Kontoauszug vom", "Datum");
+        String dateStr = findLabel(text, "Erstellt am", "Erstellungsdatum", "Kontoauszug vom", "Zeitraumende", "Abschlussdatum", "Datum");
 
         if (iban == null) {
             Matcher m = IBAN_PATTERN.matcher(text == null ? "" : text.replace(" ", ""));
@@ -133,7 +134,6 @@ public class MappingService {
         }
 
         LocalDate date = parseDate(dateStr);
-        if (date == null) date = parseDate(findAnyDate(text));
 
         AccountType type = AccountType.fromLabel(typeStr);
         if (type == null) type = inferType(text);

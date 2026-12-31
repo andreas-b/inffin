@@ -11,6 +11,7 @@ import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -43,13 +44,15 @@ public class PipelineService {
     private final OllamaService ollamaService;
     private final OverridesService overridesService;
     private final MappingService mappingService;
+    private final CategoryService categoryService;
     private final ObjectMapper mapper = new ObjectMapper();
     private final AtomicBoolean running = new AtomicBoolean(false);
 
+    @Autowired
     public PipelineService(WorkspaceService workspace, PdfTextExtractor pdfTextExtractor,
                            MetadataExtractor metadataExtractor, StatusStore statusStore,
                            OllamaService ollamaService, OverridesService overridesService,
-                           MappingService mappingService) {
+                           MappingService mappingService, CategoryService categoryService) {
         this.workspace = workspace;
         this.pdfTextExtractor = pdfTextExtractor;
         this.metadataExtractor = metadataExtractor;
@@ -57,6 +60,16 @@ public class PipelineService {
         this.ollamaService = ollamaService;
         this.overridesService = overridesService;
         this.mappingService = mappingService;
+        this.categoryService = categoryService;
+    }
+
+    /** Komfortkonstruktor fuer Tests mit Standard-Taxonomie. */
+    public PipelineService(WorkspaceService workspace, PdfTextExtractor pdfTextExtractor,
+                           MetadataExtractor metadataExtractor, StatusStore statusStore,
+                           OllamaService ollamaService, OverridesService overridesService,
+                           MappingService mappingService) {
+        this(workspace, pdfTextExtractor, metadataExtractor, statusStore, ollamaService,
+                overridesService, mappingService, new CategoryService(workspace));
     }
 
     @Scheduled(fixedDelayString = "${inffin.scan-interval-seconds:30}000", initialDelayString = "${inffin.scan-interval-seconds:30}000")
@@ -365,7 +378,7 @@ public class PipelineService {
                 String raw = r.getOrDefault("raw", flatten(r));
                 String id = HashUtil.sha256(source.getFileName() + "|" + i + "|" + raw);
                 p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), nvl(r.get("waehrung"), "EUR"), nvl(r.get("seite"), ""), nvl(r.get("hinweis"), ""), raw,
-                        nvl(r.get("buchungsdatum"), ""), nvl(r.get("wertstellung"), ""), nvl(r.get("buchungsart"), ""), nvl(r.get("beschreibung"), ""), nvl(r.get("gegenkonto_iban"), ""), nvl(r.get("gegenkonto_name"), ""), nvl(r.get("betrag"), ""), nvl(r.get("richtung"), ""), nvl(r.get("saldo"), ""), nvl(r.get("referenz"), ""));
+                        fmtDateOrEmpty(r.get("buchungsdatum")), fmtDateOrEmpty(r.get("wertstellung")), nvl(r.get("buchungsart"), ""), nvl(r.get("beschreibung"), ""), nvl(r.get("gegenkonto_iban"), ""), nvl(r.get("gegenkonto_name"), ""), fmtAmountOrEmpty(r.get("betrag")), nvl(r.get("richtung"), ""), fmtAmountOrEmpty(r.get("saldo")), nvl(r.get("referenz"), ""));
             }
             if (rows.isEmpty()) {
                 // no rows extracted: keep a trace row
@@ -389,7 +402,7 @@ public class PipelineService {
                 String raw = r.getOrDefault("raw", flatten(r));
                 String id = HashUtil.sha256(source.getFileName() + "|bestand|" + i + "|" + raw);
                 p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), nvl(r.get("waehrung"), "EUR"), nvl(r.get("seite"), ""), "", raw,
-                        nvl(r.get("valuta_datum"), fmtDate(meta.statementDate())), nvl(r.get("isin"), ""), nvl(r.get("wertpapiername"), ""), nvl(r.get("stueckzahl"), ""), nvl(r.get("kurs"), ""), nvl(r.get("kursdatum"), ""), nvl(r.get("marktwert"), ""));
+                        fmtDateOrEmpty(nvl(r.get("valuta_datum"), fmtDate(meta.statementDate()))), nvl(r.get("isin"), ""), nvl(r.get("wertpapiername"), ""), fmtAmountOrEmpty(r.get("stueckzahl")), fmtAmountOrEmpty(r.get("kurs")), fmtDateOrEmpty(r.get("kursdatum")), fmtAmountOrEmpty(r.get("marktwert")));
             }
         }
         return sw.toString();
@@ -406,7 +419,7 @@ public class PipelineService {
                 String raw = r.getOrDefault("raw", flatten(r));
                 String id = HashUtil.sha256(source.getFileName() + "|umsatz|" + i + "|" + raw);
                 p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), nvl(r.get("waehrung"), "EUR"), nvl(r.get("seite"), ""), "", raw,
-                        nvl(r.get("valuta_datum"), ""), nvl(r.get("umsatzart"), ""), nvl(r.get("isin"), ""), nvl(r.get("wertpapiername"), ""), nvl(r.get("stueckzahl"), ""), nvl(r.get("kurs"), ""), nvl(r.get("umsatzbetrag"), ""), nvl(r.get("gebuehren"), ""), nvl(r.get("steuern"), ""), nvl(r.get("referenz"), ""));
+                        fmtDateOrEmpty(r.get("valuta_datum")), nvl(r.get("umsatzart"), ""), nvl(r.get("isin"), ""), nvl(r.get("wertpapiername"), ""), fmtAmountOrEmpty(r.get("stueckzahl")), fmtAmountOrEmpty(r.get("kurs")), fmtAmountOrEmpty(r.get("umsatzbetrag")), fmtAmountOrEmpty(r.get("gebuehren")), fmtAmountOrEmpty(r.get("steuern")), nvl(r.get("referenz"), ""));
             }
         }
         return sw.toString();
@@ -504,11 +517,11 @@ public class PipelineService {
     }
 
     private String renderInterpretedBooking(List<org.apache.commons.csv.CSVRecord> records) throws IOException {
-        String[] header = {"datensatz_id","schema_version","quelle_datei","bank","kontotyp","iban","kontoinhaber","buchungsdatum","wertstellungsdatum","monat","jahr","betrag","betrag_abs","betrag_vorzeichen","waehrung","buchungsart","beschreibung_raw","gegenpartei_raw","gegenpartei_normalisiert","verwendungszweck_normalisiert","kategorie_haupt","kategorie_unter","buchungstyp","steuerrelevant","zinssatz_pa","prognose_satz_pa","prognose_quelle","konfidenz","klassifikation_quelle","modell_oder_regel","interpretationszeitpunkt","override_aktiv","rohdaten"};
+        String[] header = {"datensatz_id","schema_version","quelle_datei","bank","kontotyp","iban","kontoinhaber","buchungsdatum","wertstellungsdatum","monat","jahr","betrag","betrag_abs","betrag_vorzeichen","saldo_nach_buchung","waehrung","buchungsart","beschreibung_raw","gegenpartei_raw","gegenpartei_normalisiert","verwendungszweck_normalisiert","kategorie_haupt","kategorie_unter","buchungstyp","steuerrelevant","zinssatz_pa","prognose_satz_pa","prognose_quelle","konfidenz","klassifikation_quelle","modell_oder_regel","interpretationszeitpunkt","override_aktiv","rohdaten"};
         StringWriter sw = new StringWriter();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
             for (org.apache.commons.csv.CSVRecord r : records) {
-                String buchungsdatum = get(r, "buchungsdatum");
+                String buchungsdatum = fmtDateOrEmpty(get(r, "buchungsdatum"));
                 LocalDate d = parseIsoDate(buchungsdatum);
                 String month = d != null ? String.format("%02d", d.getMonthValue()) : "";
                 String year = d != null ? String.valueOf(d.getYear()) : "";
@@ -526,11 +539,24 @@ public class PipelineService {
                 String modelOrRule = "rules-v1";
                 double confidence = "Sonstiges".equals(kat) ? 0.55 : 0.75;
                 String cpNormFinal = cpNorm;
+                // REQ-CAT-008: rule result wins over LLM proposal; LLM only fills gaps.
                 if ("Sonstiges".equals(kat) || "Sonstiges".equals(buchungstyp)) {
                     var llm = ollamaService.classifyBooking(rawDesc, cpRaw, amountStr, buchungstyp);
                     if (llm.ok()) {
-                        kat = llm.kategorieHaupt();
-                        buchungstyp = llm.buchungstyp();
+                        if ("Sonstiges".equals(kat)) {
+                            kat = llm.kategorieHaupt();
+                            // REQ-CAT-002/007: neue Kategorie lokal persistieren, Grund/Beleg ablegen
+                            if (!CategoryService.BASELINE_CATEGORIES.contains(kat)
+                                    && !categoryService.activeNames().contains(kat)) {
+                                try {
+                                    categoryService.propose(kat, llm.begruendung(), "llm");
+                                } catch (Exception ignored) {
+                                    kat = "unkategorisiert";
+                                    confidence = 0.2;
+                                }
+                            }
+                        }
+                        if ("Sonstiges".equals(buchungstyp)) buchungstyp = llm.buchungstyp();
                         if (llm.gegenparteiNormalisiert() != null && !llm.gegenparteiNormalisiert().isBlank()) {
                             cpNormFinal = normalizeParty(llm.gegenparteiNormalisiert());
                         }
@@ -538,24 +564,30 @@ public class PipelineService {
                         modelOrRule = llm.modell();
                         confidence = llm.konfidenz();
                     } else {
-                        // keep rule result but record uncertainty
                         if ("Sonstiges".equals(kat)) {
+                            kat = "unkategorisiert";
                             source = "regel";
                             modelOrRule = "rules-v1+llm-unavailable";
-                            confidence = 0.35;
+                            confidence = 0.20;
                         }
                     }
                 }
                 String kontoTyp = get(r, "kontotyp");
+                String iban = get(r, "iban");
                 String prognoseSatz = prognoseSatzFor(kontoTyp, buchungstyp);
-                String zinssatz = isInterestBooking(buchungstyp, rawDesc) ? "" : ("Tagesgeld".equalsIgnoreCase(kontoTyp) || "Festgeld".equalsIgnoreCase(kontoTyp) ? prognoseSatz : "");
+                String zinssatz = "";
+                if (isInterestBooking(buchungstyp, rawDesc)
+                        && ("Tagesgeld".equalsIgnoreCase(kontoTyp) || "Festgeld".equalsIgnoreCase(kontoTyp))) {
+                    zinssatz = manualRateAt(iban, d);
+                }
                 String datensatzId = get(r,"datensatz_id");
                 var ovr = overridesService.bookingOverride(datensatzId);
                 boolean overrideAktiv = false;
                 if (ovr.getOrDefault("kategorie_haupt", "").trim().length() > 0) { kat = ovr.get("kategorie_haupt").trim(); overrideAktiv = true; source = "manuell"; modelOrRule = "override"; confidence = 1.0; }
                 if (ovr.getOrDefault("gegenpartei_normalisiert", "").trim().length() > 0) { cpNormFinal = normalizeParty(ovr.get("gegenpartei_normalisiert")); overrideAktiv = true; source = "manuell"; modelOrRule = "override"; confidence = 1.0; }
-                p.printRecord(datensatzId, SCHEMA_VERSION, get(r,"quelle_datei"), get(r,"bank"), kontoTyp, get(r,"iban"), get(r,"kontoinhaber"),
-                        buchungsdatum, get(r,"wertstellung"), month, year, amountStr, fmtNum(abs), sign, get(r,"waehrung"), get(r,"buchungsart"),
+                p.printRecord(datensatzId, SCHEMA_VERSION, get(r,"quelle_datei"), get(r,"bank"), kontoTyp, iban, get(r,"kontoinhaber"),
+                        buchungsdatum, fmtDateOrEmpty(get(r,"wertstellung")), month, year, fmtAmountOrEmpty(amountStr), fmtNum(abs), sign,
+                        fmtAmountOrEmpty(get(r,"saldo_nach_buchung")), get(r,"waehrung"), get(r,"buchungsart"),
                         rawDesc, cpRaw, cpNormFinal, normalizePurpose(rawDesc), kat, "", buchungstyp, isTaxRelevant(buchungstyp) ? "true" : "false",
                         zinssatz, prognoseSatz, "regel", fmtNum(confidence), source, modelOrRule, java.time.Instant.now().toString(), String.valueOf(overrideAktiv), get(r,"rohdaten"));
             }
@@ -644,6 +676,14 @@ public class PipelineService {
         if (l.contains("apotheke") || l.contains("arzt")) return "Gesundheit";
         if (l.contains("tanken") || l.contains("shell") || l.contains("aral") || l.contains("bahn") || l.contains("deutsche bahn")) return "Mobilität";
         if (l.contains("telekom") || l.contains("vodafone") || l.contains("o2") || l.contains("spotify") || l.contains("netflix")) return "Abos/Kommunikation";
+        if (l.contains("kino") || l.contains("museum") || l.contains("fitness") || l.contains("sport") || l.contains("freizeit")) return "Freizeit";
+        if (l.contains("amazon") || l.contains("ikea") || l.contains("kleidung") || l.contains("shop") || l.contains("zalando")) return "Shopping";
+        // REQ-CAT-001/002: lokal erweiterte Kategorien per Namens-/Musterabgleich in der Regelklassifikation
+        for (String kat : categoryService.activeNames()) {
+            if (CategoryService.BASELINE_CATEGORIES.contains(kat)) continue;
+            String key = kat.toLowerCase(Locale.ROOT).replace('/', ' ').trim();
+            if (key.length() >= 4 && l.contains(key)) return kat;
+        }
         if ("Einnahme".equals(buchungstyp)) return "Einkommen";
         return "Sonstiges";
     }
@@ -750,6 +790,21 @@ public class PipelineService {
     }
 
     private String fmtDate(LocalDate d) { return d == null ? "" : d.format(ISO); }
+    private String fmtDateOrEmpty(String value) {
+        if (value == null || value.isBlank()) return "";
+        LocalDate d = parseIsoDate(value);
+        return d != null ? fmtDate(d) : value.trim();
+    }
+    private String fmtAmountOrEmpty(String value) {
+        if (value == null || value.isBlank()) return "";
+        Double a = parseAmount(value);
+        return a != null ? fmtNum(a) : value.trim();
+    }
+    private String manualRateAt(String iban, LocalDate date) {
+        if (iban == null || iban.isBlank() || date == null) return "";
+        var rate = overridesService.manualRatePaForDate(iban, date);
+        return rate.isPresent() ? fmtNum(rate.getAsDouble()) : "";
+    }
     private String n(String v) { return v == null ? "" : v; }
     private String nvl(String v, String def) { return (v == null || v.isBlank()) ? def : v; }
     private String fmtNum(double v) { return String.format(Locale.US, "%.2f", v); }

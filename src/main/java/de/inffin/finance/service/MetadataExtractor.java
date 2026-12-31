@@ -63,8 +63,9 @@ public class MetadataExtractor {
         }
 
         LocalDate date = parseDate(dateStr);
+        // REQ-ST2-007: kein Raten aus beliebigen Datumsfunden; fehlendes Erstellungs-/Abschlussdatum => Klaerung noetig
         if (date == null) {
-            date = findAnyLabeledDate(text);
+            date = parseDate(findLabel(text, "Zeitraumende", "Abschlussdatum", "Kontoauszug bis"));
         }
 
         AccountType type = AccountType.fromLabel(typeStr);

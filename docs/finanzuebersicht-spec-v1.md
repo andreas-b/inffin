@@ -126,7 +126,9 @@ gemeinsame Spalten + `buchungsdatum;wertstellungsdatum;buchungsart;beschreibung;
 **Kanonisches Interpreted-Schema (v1):**
 
 *A. Buchungen (`Giro/Verrechnungskonto/Tagesgeld/Festgeld`):*  
-`datensatz_id;schema_version;quelle_datei;bank;kontotyp;iban;kontoinhaber;buchungsdatum;wertstellungsdatum;monat;jahr;betrag;betrag_abs;betrag_vorzeichen;waehrung;buchungsart;beschreibung_raw;gegenpartei_raw;gegenpartei_normalisiert;verwendungszweck_normalisiert;kategorie_haupt;kategorie_unter;buchungstyp;steuerrelevant;zinssatz_pa;prognose_satz_pa;prognose_quelle;konfidenz;klassifikation_quelle;modell_oder_regel;interpretationszeitpunkt;override_aktiv;rohdaten`
+`datensatz_id;schema_version;quelle_datei;bank;kontotyp;iban;kontoinhaber;buchungsdatum;wertstellungsdatum;monat;jahr;betrag;betrag_abs;betrag_vorzeichen;saldo_nach_buchung;waehrung;buchungsart;beschreibung_raw;gegenpartei_raw;gegenpartei_normalisiert;verwendungszweck_normalisiert;kategorie_haupt;kategorie_unter;buchungstyp;steuerrelevant;zinssatz_pa;prognose_satz_pa;prognose_quelle;konfidenz;klassifikation_quelle;modell_oder_regel;interpretationszeitpunkt;override_aktiv;rohdaten`  
+
+Hinweis: `saldo_nach_buchung` ist die Saldenbasis für Gesamtvermögen, Vermögensentwicklung, Ø Saldo sowie Zins-/Konto-Prognosen (REQ-ST4-007/010/012, REQ-ZINS-003/005) und wird aus Stufe 3 unverändert normalisiert übernommen.
 
 *B. Depot-Bestände (`*_bestaende.csv`):*  
 `datensatz_id;schema_version;quelle_datei;bank;kontotyp;iban;kontoinhaber;stichtag;monat;jahr;isin;wertpapiername;stueckzahl;kurs;kursdatum;marktwert;waehrung;kategorie_haupt;kategorie_unter;prognose_satz_pa;prognose_quelle;konfidenz;klassifikation_quelle;modell_oder_regel;interpretationszeitpunkt;override_aktiv;rohdaten`
@@ -218,6 +220,7 @@ gemeinsame Spalten + `buchungsdatum;wertstellungsdatum;buchungsart;beschreibung;
 - **REQ-QA-004 (Automatisierte Tests):** Kernlogik (Normalisierung, Metadatenextraktion-Mapping, CSV-Schreiben/Lesen, Kategorisierung, Aggregation/Prognose, Zinsberechnung, Deduplikation) ist durch automatisierte Tests mit synthetischen Daten abgedeckt.
 - **REQ-QA-005 (End-to-End-Test):** Ein End-to-End-Test prüft den Durchlauf Stufe 1→4 mit synthetischen PDFs und prüft erwartete Struktur/CSV-Inhalte.
 - **REQ-QA-006 (Lokale Testausführung):** Tests laufen lokal ohne Internet und ohne Echtdaten.
+- **REQ-QA-007 (Automatisierte Testabdeckung jeder Anforderung):** Jede in dieser Spec spezifizierte Anforderung (`REQ-*`) muss durch mindestens einen automatisierten Test mit synthetischen/anonymisierten Daten abgedeckt sein. Die Zuordnung REQ-ID → Testklasse/-methode wird in `docs/testabdeckung.md` geführt und bei Änderungen mitgepflegt. Rein deklarative Anforderungen (z. B. Bindung, Offline-Verhalten, keine externen Assets) sind durch automatisierte Konfigurations-/Statiktests nachzuweisen. `mvn test` muss vor Abschluss jeder Änderung grün sein; eine neue oder geänderte Anforderung ohne automatisierten Test gilt als nicht abgeschlossen.
 
 ## 10. Abnahme (v1)
 

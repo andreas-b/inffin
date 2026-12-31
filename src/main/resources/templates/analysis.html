@@ -27,6 +27,7 @@
         <a href="/stage?name=interpreted">Interpreted</a>
         <a href="/analysis">Auswertung</a>
         <a href="/mappings">Mappings</a>
+        <a href="/categories">Kategorien</a>
     </nav>
 </header>
 <main>
@@ -42,6 +43,10 @@
             <input type="hidden" name="preset" value="custom"/>
             <label>Von <input type="date" name="from" th:value="${from}"></label>
             <label>Bis <input type="date" name="to" th:value="${to}"></label>
+            <label>Konto/IBAN <input type="text" name="konto" th:value="${konto}" placeholder="IBAN oder Inhaber"></label>
+            <label>Typ <input type="text" name="typ" th:value="${typ}" placeholder="z. B. Giro"></label>
+            <label>Kategorie <input type="text" name="kategorie" th:value="${kategorie}" placeholder="z. B. Lebensmittel"></label>
+            <label>Gegenpartei <input type="text" name="gegenpartei" th:value="${gegenpartei}" placeholder="z. B. ALDI"></label>
             <div><button type="submit">Anwenden</button></div>
         </form>
 
@@ -72,7 +77,7 @@
 
     <div class="actions">
         <label><input type="checkbox" id="hideSum" onclick="toggleSum()"> Gesamtvermögen ausblenden (Datenschutz)</label>
-        <a class="btn-link" th:href="@{/export/bookings.csv(preset=${preset},from=${from},to=${to})}">Buchungen als CSV exportieren (gefiltert)</a>
+        <a class="btn-link" th:href="@{/export/bookings.csv(preset=${preset},from=${from},to=${to},konto=${konto},typ=${typ},kategorie=${kategorie},gegenpartei=${gegenpartei})}">Buchungen als CSV exportieren (gefiltert)</a>
     </div>
 
     <div class="card" style="margin-bottom:16px;">
@@ -85,12 +90,12 @@
             </div>
             <div style="flex:1 1 420px; min-width:320px;">
                 <h4 style="margin:8px 0;">Top-Ausgaben-Kategorien</h4>
-                <div class="chart-wrap" th:utext="${cashflowChartSvg}"></div>
+                <div class="chart-wrap" th:utext="${categoryChartSvg}"></div>
             </div>
         </div>
         <div id="wealthChartBlock" style="margin-top:12px;">
             <h4 style="margin:8px 0;">Vermögensentwicklung (Näherung)</h4>
-            <div class="chart-wrap" th:utext="${cashflowChartSvg}"></div>
+            <div class="chart-wrap" th:utext="${wealthChartSvg}"></div>
         </div>
     </div>
 
@@ -125,9 +130,14 @@
             <div class="small muted">Methode: gleitender Durchschnitt der letzten 12 Monate × 12. Keine Depotkurs-Prognose.</div>
         </div>
         <div class="card">
-            <div class="muted">Gesamtvermögen (vereinfachte Anzeige)</div>
-            <div><strong id="totalValue" th:text="${#numbers.formatDecimal(summary.depotValue + summary.netCashflow, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
-            <div class="small muted">Hinweis MVP: Depotwert (Stichtag) + Netto-Cashflow im gewählten Zeitraum.</div>
+            <div class="muted">Gesamtvermögen (Stichtag)</div>
+            <div><strong id="totalValue" th:text="${#numbers.formatDecimal(summary.totalAssets, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+            <div class="small muted">Letzter bekannter Kontosaldo je Konto + Depotmarktwert (Stichtag, nicht zeitraumgefiltert).</div>
+        </div>
+        <div class="card">
+            <div class="muted">Vermögensprognose in 1 Jahr</div>
+            <div><strong th:text="${#numbers.formatDecimal(summary.projectionWealth12Months, 1, 'POINT', 2, 'COMMA')} + ' €'"></strong></div>
+            <div class="small muted">Formel: Gesamtvermögen (Stichtag) + Ø Monatsnetto (letzte 12 Monate) × 12 + prognostizierte Zins-/Renditeeffekte (<span th:text="${#numbers.formatDecimal(summary.projectedYield12Months, 1, 'POINT', 2, 'COMMA')} + ' €'"></span>). Datenbasis: letzte 12 Monate; Konfidenz: Näherung, keine Depotkurs-Prognose.</div>
         </div>
     </div>
 
@@ -171,7 +181,7 @@
             <span th:text="${#numbers.formatDecimal(interestOverview.totalInterest, 1, 'POINT', 2, 'COMMA')} + ' €'"></span>
         </div>
         <table>
-            <thead><tr><th>Bank</th><th>Typ</th><th>IBAN</th><th>Inhaber</th><th class="num">Zinsertrag</th><th class="num">Ø Saldo</th><th class="num">Eff. Zinssatz p. a.</th><th>Hinweis</th></tr></thead>
+            <thead><tr><th>Bank</th><th>Typ</th><th>IBAN</th><th>Inhaber</th><th class="num">Zinsertrag</th><th class="num">Ø Saldo</th><th class="num">Eff. Zinssatz p. a.</th><th class="num">Manueller Satz p. a.</th><th>Hinweis / Zinswechsel</th></tr></thead>
             <tbody>
             <tr th:each="a : ${interests}">
                 <td th:text="${a.bank}"></td>
@@ -181,13 +191,19 @@
                 <td class="num" th:text="${#numbers.formatDecimal(a.interest, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
                 <td class="num" th:text="${#numbers.formatDecimal(a.avgBalance, 1, 'POINT', 2, 'COMMA')} + ' €'"></td>
                 <td class="num" th:text="${a.ratePa != null ? #numbers.formatDecimal(a.ratePa, 1, 'POINT', 2, 'COMMA') + ' %' : 'n/a'}"></td>
+                <td class="num" th:text="${a.manualRatePa != null ? #numbers.formatDecimal(a.manualRatePa, 1, 'POINT', 2, 'COMMA') + ' % (' + a.rateSource + ')' : '-'}"></td>
                 <td>
+                    <div class="small muted" th:text="${a.rateNote}"></div>
+                    <div class="small muted" th:if="${#lists.size(a.segments) > 1}">
+                        Segmente:
+                        <span th:each="s : ${a.segments}">[<span th:text="${s.from}"></span>–<span th:text="${s.to}"></span>: <span th:text="${#numbers.formatDecimal(s.ratePa,1,'POINT',2,'COMMA')}"></span> %]</span>
+                    </div>
                     <span class="warn" th:if="${(a.type == 'Tagesgeld' or a.type == 'Festgeld') and (a.ratePa == null or (interestOverview.weightedAvgRatePa != null and a.ratePa < interestOverview.weightedAvgRatePa) or (interestOverview.weightedAvgRatePa == null and a.ratePa != null and a.ratePa < 1.0))}">Optimierungspotenzial</span>
                     <span class="good" th:if="${(a.type == 'Tagesgeld' or a.type == 'Festgeld') and a.ratePa != null and (interestOverview.weightedAvgRatePa == null or a.ratePa >= interestOverview.weightedAvgRatePa)}">OK</span>
                     <span class="small muted" th:if="${a.type != 'Tagesgeld' and a.type != 'Festgeld'}">-</span>
                 </td>
             </tr>
-            <tr th:if="${#lists.isEmpty(interests)}"><td colspan="8" class="muted">Keine Daten.</td></tr>
+            <tr th:if="${#lists.isEmpty(interests)}"><td colspan="9" class="muted">Keine Daten.</td></tr>
             </tbody>
         </table>
     </div>
@@ -277,20 +293,59 @@
     </div>
 
     <div class="card" style="margin-top:16px;">
+        <h3>Depot-Umsätze (gefiltert)</h3>
+        <p class="small muted">Umsatzbasierte Auswertung nach Buchungsdatum im gewählten Zeitraum (REQ-AN-001); Dividenden/Zinsen zählen zu den Kapitalerträgen.</p>
+        <div class="scroll">
+            <table>
+                <thead><tr><th>Datum</th><th>Umsatzart</th><th>Wertpapier</th><th class="num">Umsatzbetrag</th><th>Buchungstyp</th><th>Steuerrelevant</th></tr></thead>
+                <tbody>
+                <tr th:each="d : ${depotTransactions}">
+                    <td th:text="${d['buchungsdatum']}"></td>
+                    <td th:text="${d['umsatzart']}"></td>
+                    <td th:text="${d['wertpapiername']}"></td>
+                    <td class="num" th:text="${d['umsatzbetrag']}"></td>
+                    <td th:text="${d['buchungstyp']}"></td>
+                    <td th:text="${d['steuerrelevant']}"></td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(depotTransactions)}"><td colspan="6" class="muted">Keine Depot-Umsätze im gewählten Zeitraum.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
         <h3>LLM-Analyse (lokal, Ollama)</h3>
-        <p class="small muted">Datenbasis: aktuell gewählter Zeitraum. Es werden nur lokal berechnete Daten an die lokale Ollama-Instanz gesendet.</p>
+        <p class="small muted">
+            Ollama-Status: <strong th:text="${ollama.reachable} ? 'erreichbar' : 'nicht erreichbar'"></strong>
+            | Endpoint: <span th:text="${ollama.endpoint}"></span>
+            | Modell: <span th:text="${ollama.model}"></span>
+            <span th:text="' | ' + ${ollama.message}"></span>
+        </p>
+        <p class="small muted">Datenbasis vor Ausführung: Zeitraum <span th:text="${periodLabel}"></span>;
+            Konto/Filter: <span th:text="${konto != null and !konto.isBlank() ? konto : 'alle'}"></span>,
+            Typ: <span th:text="${typ != null and !typ.isBlank() ? typ : 'alle'}"></span>,
+            Kategorie: <span th:text="${kategorie != null and !kategorie.isBlank() ? kategorie : 'alle'}"></span>,
+            Gegenpartei: <span th:text="${gegenpartei != null and !gegenpartei.isBlank() ? gegenpartei : 'alle'}"></span>.
+            Kontext: Zusammenfassung, Top-Kategorien/-Gegenparteien, Zinsen je Konto sowie maximal die ersten 120 Buchungen dieses Zeitraums. Es werden nur lokal berechnete Daten an die lokale Ollama-Instanz gesendet. Chatverläufe werden nicht gespeichert.</p>
         <form method="post" action="/analysis/ask">
             <input type="hidden" name="preset" th:value="${preset}">
             <input type="hidden" name="from" th:value="${from}">
             <input type="hidden" name="to" th:value="${to}">
+            <input type="hidden" name="konto" th:value="${konto}">
+            <input type="hidden" name="typ" th:value="${typ}">
+            <input type="hidden" name="kategorie" th:value="${kategorie}">
+            <input type="hidden" name="gegenpartei" th:value="${gegenpartei}">
             <div style="margin-bottom:8px;">
                 <textarea name="questionText" rows="4" style="width:100%; padding:8px;" placeholder="Freie Frage zur Finanzoptimierung..." th:text="${llmQuestion}"></textarea>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-                <button type="submit" name="question" value="">Frage stellen</button>
-                <button type="submit" name="question" value="Identifiziere Auffälligkeiten in den Buchungen dieses Zeitraums: ungewöhnliche Abbuchungen, Dubletten, neue/ungewöhnliche Händler, starke Abweichungen, auffällige Gebühren. Nenne konkrete Buchungen.">Auffälligkeiten identifizieren</button>
-                <button type="submit" name="question" value="Gib konkrete Empfehlungen zur Finanzoptimierung basierend auf diesen Daten: Einsparpotenziale bei wiederkehrenden Ausgaben/Abos/Versorgern, Kostenmuster, Rücklagenhinweise. Nenne nachvollziehbare Gründe.">Empfehlungen zur Finanzoptimierung</button>
-                <button type="submit" name="question" value="Prüfe Zinsen und Renditen: Welche Tagesgeld/Festgeld-Konten bringen am wenigsten? Wo ist Optimierungspotenzial? Wie wirken sich die Zinsen auf die 12-Monats-Prognose aus?">Zins- und Rendite-Check</button>
+                <button type="submit" name="question" value="">Freie Frage stellen</button>
+            </div>
+            <div class="section-title">Vordefinierte Analysen (lokal)</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <button type="submit" name="question" value="Identifiziere Auffälligkeiten in den Buchungen dieses Zeitraums: ungewöhnliche Abbuchungen, Dubletten, neue/ungewöhnliche Händler, starke Abweichungen, auffällige Gebühren. Nenne konkrete Buchungen.">Auffälligkeiten &amp; ungewöhnliche Ausgaben/Abos</button>
+                <button type="submit" name="question" value="Gib konkrete Empfehlungen zur Finanzoptimierung basierend auf diesen Daten: Einsparpotenziale bei wiederkehrenden Ausgaben/Abos/Versorgern, Kostenmuster, Rücklagenhinweise. Nenne nachvollziehbare Gründe.">Ausgaben senken / Sparpotenziale</button>
+                <button type="submit" name="question" value="Prüfe Zinsen und Renditen: Welche Tagesgeld/Festgeld-Konten bringen am wenigsten? Wo ist Optimierungspotenzial? Schätze plausible Renditeannahmen (ohne Kursprognose) für Giro- und Depotkonten auf Basis der lokalen Zins-/Dividenden-/Gebührenhistorie und zeige die Auswirkung auf die 12-Monats-Prognose.">Zins- und Rendite-Optimierung</button>
             </div>
         </form>
         <div th:if="${llmAnswer != null}" class="card" style="background:#fafafa;">

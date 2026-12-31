@@ -1,6 +1,7 @@
 package de.inffin.finance.web;
 
 import de.inffin.finance.service.AnalysisService;
+import de.inffin.finance.service.CategoryService;
 import de.inffin.finance.service.ChartSvgService;
 import de.inffin.finance.service.DemoDataService;
 import de.inffin.finance.service.MappingService;
@@ -28,6 +29,7 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -42,12 +44,13 @@ public class DashboardController {
     private final OverridesService overridesService;
     private final MappingService mappingService;
     private final ChartSvgService chartSvgService;
+    private final CategoryService categoryService;
     private static final DateTimeFormatter UI_DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy");
 
     public DashboardController(PipelineService pipelineService, StatusStore statusStore, WorkspaceService workspace,
                                AnalysisService analysisService, DemoDataService demoDataService, OllamaService ollamaService,
                                OverridesService overridesService, MappingService mappingService,
-                               ChartSvgService chartSvgService) {
+                               ChartSvgService chartSvgService, CategoryService categoryService) {
         this.pipelineService = pipelineService;
         this.statusStore = statusStore;
         this.workspace = workspace;
@@ -57,6 +60,7 @@ public class DashboardController {
         this.overridesService = overridesService;
         this.mappingService = mappingService;
         this.chartSvgService = chartSvgService;
+        this.categoryService = categoryService;
     }
 
     @GetMapping("/")
@@ -114,8 +118,25 @@ public class DashboardController {
         return "redirect:/";
     }
 
+    @PostMapping("/reinterpret")
+    public String reinterpret(RedirectAttributes ra) {
+        try {
+            deleteRecursive(workspace.interpretedDir());
+            Files.createDirectories(workspace.interpretedDir());
+            var result = pipelineService.runPipeline("neuinterpretation");
+            ra.addFlashAttribute("message", "Neuinterpretation durchgeführt (nur Interpreted neu erzeugt, Converted/Sorted unverändert). " + result.message());
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Neuinterpretation fehlgeschlagen: " + e.getMessage());
+        }
+        return "redirect:/";
+    }
+
     @PostMapping("/demo")
     public String demo(RedirectAttributes ra) {
+        if (!workspace.props().isDemoMode()) {
+            ra.addFlashAttribute("message", "Demo-Daten sind nur im isolierten Demo-Modus erlaubt (inffin.demo-mode=true). Produktive Daten werden nicht vermischt.");
+            return "redirect:/";
+        }
         try {
             int created = demoDataService.seedDemoInput();
             var result = pipelineService.runPipeline("demo-seed");
@@ -192,15 +213,20 @@ public class DashboardController {
         var summary = analysisService.summarize(period.from(), period.to());
         var bookings = analysisService.readInterpretedBookings(period.from(), period.to()).stream().limit(120).toList();
         var interests = analysisService.interestByAccount(period.from(), period.to());
+        var forecasts = analysisService.accountForecasts();
         StringBuilder ctx = new StringBuilder();
-        ctx.append("Zeitraum: ").append(period.label()).append("\n");
+        ctx.append("Zeitraum: ").append(period.label()).append(" | Konten: ").append(forecasts.size())
+                .append(" | Buchungsauszug: ").append(bookings.size()).append(" von ")
+                .append(analysisService.readInterpretedBookings(period.from(), period.to()).size()).append("\n");
         ctx.append("Einnahmen: ").append(summary.income()).append(", Ausgaben: ").append(summary.expenses()).append(", Netto: ").append(summary.netCashflow()).append("\n");
         ctx.append("Top Kategorien: ").append(summary.topCategories()).append("\n");
         ctx.append("Top Gegenparteien: ").append(summary.topParties()).append("\n");
         ctx.append("Zinsen/Rendite pro Konto: ").append(interests).append("\n");
-        ctx.append("Buchungen (Auszug):\n");
+        ctx.append("Konto-Prognosen (Satz/Annahme): ").append(forecasts.stream().map(f -> f.iban() + ": " + f.ratePa() + "% (" + f.source() + ")").toList()).append("\n");
+        ctx.append("Buchungen (Auszug, mit datensatz_id):\n");
         for (var b : bookings) {
-            ctx.append("- ").append(b.getOrDefault("buchungsdatum","")).append(" | ")
+            ctx.append("- [").append(b.getOrDefault("datensatz_id", "")).append("] ")
+                    .append(b.getOrDefault("buchungsdatum","")).append(" | ")
                     .append(b.getOrDefault("konto_typ", b.getOrDefault("kontotyp",""))).append(" | ")
                     .append(b.getOrDefault("gegenpartei_normalisiert","")).append(" | ")
                     .append(b.getOrDefault("beschreibung_raw","")).append(" | ")
@@ -316,13 +342,27 @@ public class DashboardController {
                                @RequestParam(required = false) String to,
                                @RequestParam(required = false) String month,
                                @RequestParam(required = false) String year,
+                               @RequestParam(required = false) String konto,
+                               @RequestParam(required = false) String typ,
+                               @RequestParam(required = false) String kategorie,
+                               @RequestParam(required = false) String gegenpartei,
                                HttpServletResponse response) throws IOException {
         LocalDate today = LocalDate.now();
         ResolvedPeriod period = resolvePeriod(preset, from, to, month, year, today);
-        var rows = analysisService.readInterpretedBookings(period.from(), period.to());
+        var rows = analysisService.readInterpretedBookings(period.from(), period.to()).stream()
+                .filter(r -> matchesFilter(r.get("iban"), konto) || matchesFilter(r.get("kontoinhaber"), konto))
+                .filter(r -> matchesFilter(r.get("kontotyp"), typ))
+                .filter(r -> matchesFilter(r.get("kategorie_haupt"), kategorie))
+                .filter(r -> matchesFilter(r.get("gegenpartei_normalisiert"), gegenpartei) || matchesFilter(r.get("gegenpartei_raw"), gegenpartei))
+                .toList();
+        String periodSuffix = period.from() != null
+                ? period.from() + "_" + (period.to() != null ? period.to() : "offen") : "gesamt";
         response.setContentType("text/csv; charset=UTF-8");
-        response.setHeader("Content-Disposition", "attachment; filename=\"buchungen_export.csv\"");
+        response.setHeader("Content-Disposition", "attachment; filename=\"buchungen_export_" + periodSuffix + ".csv\"");
         var writer = response.getWriter();
+        writer.write("# Zeitraum: " + period.label() + "\n");
+        writer.write("# Filter: konto=" + (konto == null ? "" : konto) + ", typ=" + (typ == null ? "" : typ)
+                + ", kategorie=" + (kategorie == null ? "" : kategorie) + ", gegenpartei=" + (gegenpartei == null ? "" : gegenpartei) + "\n");
         if (rows.isEmpty()) { writer.write("keine_daten\n"); return; }
         var headers = rows.get(0).keySet();
         writer.write(String.join(";", headers));
@@ -370,17 +410,62 @@ public class DashboardController {
         ra.addFlashAttribute("message", "Alle Mapping-Profile zurückgesetzt.");
         return "redirect:/mappings";
     }
+
+    @GetMapping("/categories")
+    public String categories(Model model) {
+        model.addAttribute("categories", categoryService.load());
+        model.addAttribute("categoriesFile", workspace.categoriesFile().toString());
+        return "categories";
+    }
+
+    @PostMapping("/categories/propose")
+    public String proposeCategory(@RequestParam String name, @RequestParam(required = false) String reason, RedirectAttributes ra) {
+        try {
+            boolean created = categoryService.propose(name, reason, "manuell");
+            ra.addFlashAttribute("message", created ? "Kategorie gespeichert: " + name.trim() : "Kategorie existiert bereits: " + name.trim());
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Kategorie konnte nicht gespeichert werden: " + e.getMessage());
+        }
+        return "redirect:/categories";
+    }
+
+    @PostMapping("/categories/consolidate")
+    public String consolidateCategory(@RequestParam String from, @RequestParam String to, RedirectAttributes ra) {
+        try {
+            int files = categoryService.consolidate(from, to);
+            ra.addFlashAttribute("message", "Konsolidierung " + from + " → " + to + " abgeschlossen (" + files + " Dateien/Overrides aktualisiert).");
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Konsolidierung fehlgeschlagen: " + e.getMessage());
+        }
+        return "redirect:/categories";
+    }
+
     @GetMapping("/analysis")
     public String analysis(@RequestParam(required = false) String preset,
                            @RequestParam(required = false) String from,
                            @RequestParam(required = false) String to,
                            @RequestParam(required = false) String month,
                            @RequestParam(required = false) String year,
-                           Model model) {
+                           @RequestParam(required = false) String konto,
+                           @RequestParam(required = false) String typ,
+                           @RequestParam(required = false) String kategorie,
+                           @RequestParam(required = false) String gegenpartei,
+                           Model model, RedirectAttributes ra) {
         LocalDate today = LocalDate.now();
         ResolvedPeriod period = resolvePeriod(preset, from, to, month, year, today);
+        if (period.validationError() != null) {
+            ra.addFlashAttribute("message", period.validationError());
+        }
 
-        var summary = analysisService.summarize(period.from(), period.to());
+        var allBookings = analysisService.readInterpretedBookings(period.from(), period.to());
+        var filtered = allBookings.stream()
+                .filter(r -> matchesFilter(r.get("iban"), konto) || matchesFilter(r.get("kontoinhaber"), konto))
+                .filter(r -> matchesFilter(r.get("kontotyp"), typ))
+                .filter(r -> matchesFilter(r.get("kategorie_haupt"), kategorie))
+                .filter(r -> matchesFilter(r.get("gegenpartei_normalisiert"), gegenpartei) || matchesFilter(r.get("gegenpartei_raw"), gegenpartei))
+                .toList();
+
+        var summary = analysisService.summarize(period.from(), period.to(), konto, typ, kategorie, gegenpartei);
         var forecasts = analysisService.accountForecasts();
         java.util.Map<String, java.util.List<de.inffin.finance.service.OverridesService.RateEntry>> rateHistories = new java.util.LinkedHashMap<>();
         for (var f : forecasts) { rateHistories.putIfAbsent(f.iban(), overridesService.rateHistory(f.iban())); }
@@ -389,9 +474,16 @@ public class DashboardController {
         model.addAttribute("interestOverview", analysisService.interestOverview(period.from(), period.to()));
         model.addAttribute("forecasts", forecasts);
         model.addAttribute("rateHistories", rateHistories);
-        model.addAttribute("bookings", analysisService.readInterpretedBookings(period.from(), period.to()).stream().limit(200).toList());
-        model.addAttribute("cashflowChartSvg", chartSvgService.monthlyCashflowChart(analysisService.monthlyCashflow(period.from(), period.to())));
-        model.addAttribute("categoryChartSvg", chartSvgService.categoryChart(analysisService.topExpenseCategories(period.from(), period.to(), 8)));
+        model.addAttribute("bookings", filtered.stream().limit(200).toList());
+        model.addAttribute("depotTransactions", analysisService.readInterpretedDepotUmsatz(period.from(), period.to()).stream()
+                .filter(r -> matchesFilter(r.get("iban"), konto) || matchesFilter(r.get("kontoinhaber"), konto))
+                .filter(r -> matchesFilter(r.get("kontotyp"), typ))
+                .filter(r -> matchesFilter(r.get("kategorie_haupt"), kategorie))
+                .filter(r -> matchesFilter(r.get("gegenpartei_normalisiert"), gegenpartei) || matchesFilter(r.get("gegenpartei_raw"), gegenpartei) || matchesFilter(r.get("wertpapiername"), gegenpartei))
+                .toList());
+        model.addAttribute("ollama", ollamaService.status());
+        model.addAttribute("cashflowChartSvg", chartSvgService.monthlyCashflowChart(analysisService.monthlyCashflow(period.from(), period.to(), konto, typ, kategorie, gegenpartei)));
+        model.addAttribute("categoryChartSvg", chartSvgService.categoryChart(analysisService.topExpenseCategories(period.from(), period.to(), 8, konto, typ, kategorie, gegenpartei)));
         model.addAttribute("wealthChartSvg", chartSvgService.wealthChart(analysisService.wealthSeries(period.from(), period.to()), false));
         model.addAttribute("preset", period.preset());
         model.addAttribute("from", period.from() != null ? period.from().toString() : "");
@@ -402,45 +494,71 @@ public class DashboardController {
         model.addAttribute("currentYear", String.valueOf(today.getYear()));
         model.addAttribute("currentYearFrom", LocalDate.of(today.getYear(), 1, 1).toString());
         model.addAttribute("currentYearTo", LocalDate.of(today.getYear(), 12, 31).toString());
+        model.addAttribute("konto", konto == null ? "" : konto);
+        model.addAttribute("typ", typ == null ? "" : typ);
+        model.addAttribute("kategorie", kategorie == null ? "" : kategorie);
+        model.addAttribute("gegenpartei", gegenpartei == null ? "" : gegenpartei);
+        model.addAttribute("kontoOptions", distinctValues(allBookings, "iban", "kontoinhaber"));
+        model.addAttribute("typOptions", distinctValues(allBookings, "kontotyp"));
+        model.addAttribute("kategorieOptions", distinctValues(allBookings, "kategorie_haupt"));
+        model.addAttribute("gegenparteiOptions", distinctValues(allBookings, "gegenpartei_normalisiert"));
         return "analysis";
     }
 
     private ResolvedPeriod resolvePeriod(String preset, String from, String to, String month, String year, LocalDate today) {
         String p = preset == null ? "" : preset.trim();
         if ("gesamt".equalsIgnoreCase(p) || p.isEmpty() && isBlank(from) && isBlank(to) && isBlank(month) && isBlank(year)) {
-            return new ResolvedPeriod(null, null, "gesamt", "Gesamt (ohne Datumsfilter)");
+            return new ResolvedPeriod(null, null, "gesamt", "Gesamt (ohne Datumsfilter)", null);
         }
         if ("current_year".equalsIgnoreCase(p)) {
             LocalDate f = LocalDate.of(today.getYear(), 1, 1);
             LocalDate t = LocalDate.of(today.getYear(), 12, 31);
-            return new ResolvedPeriod(f, t, "current_year", "Aktuelles Kalenderjahr " + today.getYear() + " (" + fmt(f) + "–" + fmt(t) + ")");
+            return new ResolvedPeriod(f, t, "current_year", "Aktuelles Kalenderjahr " + today.getYear() + " (" + fmt(f) + "–" + fmt(t) + ")", null);
         }
         if ("year".equalsIgnoreCase(p) && !isBlank(year)) {
             int y = Integer.parseInt(year.trim());
             LocalDate f = LocalDate.of(y, 1, 1);
             LocalDate t = LocalDate.of(y, 12, 31);
-            return new ResolvedPeriod(f, t, "year", "Jahr " + y + " (" + fmt(f) + "–" + fmt(t) + ")");
+            return new ResolvedPeriod(f, t, "year", "Jahr " + y + " (" + fmt(f) + "–" + fmt(t) + ")", null);
         }
         if ("month".equalsIgnoreCase(p) && !isBlank(month)) {
             YearMonth ym = YearMonth.parse(month.trim());
             LocalDate f = ym.atDay(1);
             LocalDate t = ym.atEndOfMonth();
-            return new ResolvedPeriod(f, t, "month", AnalysisService.labelForMonth(ym) + " (" + fmt(f) + "–" + fmt(t) + ")");
+            return new ResolvedPeriod(f, t, "month", AnalysisService.labelForMonth(ym) + " (" + fmt(f) + "–" + fmt(t) + ")", null);
         }
         if ("custom".equalsIgnoreCase(p) || !isBlank(from) || !isBlank(to)) {
             LocalDate f = AnalysisService.parseDateParam(from);
             LocalDate t = AnalysisService.parseDateParam(to);
             if (f != null && t != null && f.isAfter(t)) {
-                LocalDate tmp = f; f = t; t = tmp;
+                return new ResolvedPeriod(f, t, "custom", "Ungültiger Zeitraum",
+                        "Ungültiger Zeitraum: Von (" + fmt(f) + ") muss <= Bis (" + fmt(t) + ") sein.");
             }
             String label = "Freier Zeitraum (" + (f != null ? fmt(f) : "…") + "–" + (t != null ? fmt(t) : "…") + ")";
-            return new ResolvedPeriod(f, t, "custom", label);
+            return new ResolvedPeriod(f, t, "custom", label, null);
         }
-        return new ResolvedPeriod(null, null, "gesamt", "Gesamt (ohne Datumsfilter)");
+        return new ResolvedPeriod(null, null, "gesamt", "Gesamt (ohne Datumsfilter)", null);
     }
 
     private String fmt(LocalDate d) { return d.format(UI_DATE); }
     private boolean isBlank(String s) { return s == null || s.isBlank(); }
+
+    private boolean matchesFilter(String value, String filter) {
+        if (filter == null || filter.isBlank()) return true;
+        if (value == null) return false;
+        return value.toLowerCase(Locale.ROOT).contains(filter.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private List<String> distinctValues(List<Map<String, String>> rows, String... keys) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (Map<String, String> row : rows) {
+            for (String key : keys) {
+                String v = row.getOrDefault(key, "");
+                if (v != null && !v.isBlank()) out.add(v.trim());
+            }
+        }
+        return out.stream().sorted(String.CASE_INSENSITIVE_ORDER).limit(200).toList();
+    }
 
     private void deleteRecursive(Path dir) throws IOException {
         if (!Files.exists(dir)) return;
@@ -466,5 +584,5 @@ public class DashboardController {
         }
     }
 
-    public record ResolvedPeriod(LocalDate from, LocalDate to, String preset, String label) {}
+    public record ResolvedPeriod(LocalDate from, LocalDate to, String preset, String label, String validationError) {}
 }

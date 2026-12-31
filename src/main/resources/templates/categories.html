@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="de" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inffin Finance - Kategorien</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+    <div><strong>Inffin Finance</strong></div>
+    <nav style="margin-top:8px;">
+        <a href="/">Übersicht</a>
+        <a href="/stage?name=input">Input</a>
+        <a href="/stage?name=sorted">Sorted</a>
+        <a href="/stage?name=converted">Converted</a>
+        <a href="/stage?name=interpreted">Interpreted</a>
+        <a href="/analysis">Auswertung</a>
+        <a href="/mappings">Mappings</a>
+        <a href="/categories" class="active">Kategorien</a>
+    </nav>
+</header>
+<main>
+    <div th:if="${message}" class="msg" th:text="${message}"></div>
+    <h2>Kategorien (lokal, <code th:text="${categoriesFile}"></code>)</h2>
+    <p class="small muted">Start-Taxonomie (Schema v<span th:text="${categories.schemaVersion}"></span>) und lokal erweiterte Kategorien. Neue Kategorien werden bei LLM-Vorschlägen mit kurzem Grund gespeichert; keine Rohdaten nach extern.</p>
+
+    <div class="card">
+        <h3>Aktive Kategorien</h3>
+        <table>
+            <thead><tr><th>Kategorie</th><th>Quelle</th><th>Grund / Beleg</th><th>Angelegt</th></tr></thead>
+            <tbody>
+            <tr th:each="c : ${categories.categories}">
+                <td th:text="${c.name}"></td>
+                <td th:text="${c.source}"></td>
+                <td class="small muted" th:text="${c.reason}"></td>
+                <td th:text="${c.createdAt}"></td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h3>Neue Kategorie anlegen</h3>
+        <form method="post" action="/categories/propose">
+            <label>Name <input type="text" name="name" required maxlength="60" placeholder="z. B. Hobby"></label>
+            <label>Kurzer Grund <input type="text" name="reason" maxlength="160" placeholder="optional, lokal gespeichert"></label>
+            <button type="submit">Speichern</button>
+        </form>
+    </div>
+
+    <div class="card">
+        <h3>Konsolidierung (bestandsaktualisierend)</h3>
+        <p class="small muted">Führt alle betroffenen Zeilen in Interpreted und manuellen Kategorie-Overrides konsistent zusammen (REQ-CAT-003 / REQ-ACC-005).</p>
+        <form method="post" action="/categories/consolidate">
+            <label>Quelle
+                <select name="from">
+                    <option th:each="c : ${categories.categories}" th:value="${c.name}" th:text="${c.name}"></option>
+                </select>
+            </label>
+            <label>Ziel
+                <select name="to">
+                    <option th:each="c : ${categories.categories}" th:value="${c.name}" th:text="${c.name}"></option>
+                </select>
+            </label>
+            <button type="submit" class="secondary">Konsolidieren</button>
+        </form>
+        <div th:if="${#lists.size(categories.consolidations) > 0}" style="margin-top:12px;">
+            <h4>Bisherige Konsolidierungen</h4>
+            <ul>
+                <li th:each="k : ${categories.consolidations}" th:text="${k.from + ' → ' + k.to + ' (' + k.date + ')'}"></li>
+            </ul>
+        </div>
+    </div>
+</main>
+</body>
+</html>

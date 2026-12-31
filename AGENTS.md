@@ -82,10 +82,11 @@ Wichtige Packages/Klassen:
 - Dateischreibvorgänge für abgeleitete Daten atomar (`FileUtil.writeAtomically`).
 - Bei UI-Texten Deutsch; bei Geld/Datum Anzeige DE-Format, Speicherung/CSV nach Spec.
 - Keine echten Nutzerdaten in Tests/Fixtures/Beispielen verwenden; Demo-Fixtures synthetisch halten.
+- **REQ-QA-007:** Jede spezifizierte Anforderung benötigt mindestens einen automatisierten Test; die Zuordnung wird in `docs/testabdeckung.md` gepflegt.
 
 ## 9) Schnell-Check bei Änderungen
 
-- [ ] `mvn test` grün
+- [ ] `mvn test` grün (inkl. automatisierter Testabdeckung gemäß REQ-QA-007 / `docs/testabdeckung.md`)
 - [ ] Kein Netzwerk-/Telemetry-Pfad hinzugefügt
 - [ ] Keine echten Daten in Repo/Logs/Tests
 - [ ] Klärfall statt falschem Einsortieren bei Unsicherheit

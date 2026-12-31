@@ -1,0 +1,122 @@
+package de.inffin.finance.service;
+
+import de.inffin.finance.config.AppProperties;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** REQ-ST4-007/008/010/011/012, REQ-ZINS-003/004/005, REQ-AN-001: Salden-, Zins- und Vermögensauswertung. */
+class AnalysisBalancesTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void interpretedSaldoDrivesInterestWealthAndForecasts() throws Exception {
+        AppProperties props = new AppProperties();
+        props.setWorkdir(tempDir.toString());
+        props.setOllamaEndpoint("");
+        WorkspaceService workspace = new WorkspaceService(props);
+        workspace.init();
+
+        StatusStore statusStore = new StatusStore();
+        PdfTextExtractor extractor = new PdfTextExtractor();
+        MappingService mappingService = new MappingService(workspace);
+        MetadataExtractor metadataExtractor = new MetadataExtractor(mappingService);
+        OllamaService ollamaService = new OllamaService(props);
+        OverridesService overridesService = new OverridesService(workspace);
+        PipelineService pipeline = new PipelineService(workspace, extractor, metadataExtractor, statusStore,
+                ollamaService, overridesService, mappingService);
+        AnalysisService analysis = new AnalysisService(workspace, overridesService);
+
+        new DemoDataService(workspace).seedDemoInput();
+        pipeline.runPipeline("test");
+
+        // Interpreted enthaelt die Saldenbasis (Spec-Schema A)
+        Path interpretedBooking = findCsv(workspace.interpretedDir(), "_bestaende.csv");
+        String csv = Files.readString(interpretedBooking);
+        assertTrue(csv.startsWith("datensatz_id;schema_version;"));
+        assertTrue(csv.contains(";saldo_nach_buchung;"), "Saldenbasis fehlt im Interpreted-Schema");
+        assertTrue(csv.contains("4085.24"), "Letzter Giro-Saldo muss normalisiert im CSV stehen");
+
+        LocalDate from = LocalDate.of(2026, 1, 1);
+        LocalDate to = LocalDate.of(2026, 3, 31);
+
+        var summary = analysis.summarize(from, to);
+        assertEquals(65.30, summary.interest(), 0.01, "Zinsen + Depot-Dividende (REQ-AN-001)");
+        assertEquals(5010.00, summary.depotValue(), 0.01);
+        assertEquals(19151.54, summary.totalAssets(), 0.01,
+                "Gesamtvermoegen = letzte Kontosalden + Depotmarktwert (Stichtag)");
+        assertTrue(summary.projectionWealth12Months() > summary.totalAssets(),
+                "Vermögensprognose muss Stichtagsvermögen + Cashflow + Zins-/Renditeeffekte enthalten");
+
+        var interests = analysis.interestByAccount(from, to);
+        assertEquals(2, interests.size());
+        var tagesgeld = interests.stream().filter(i -> "Tagesgeld".equals(i.type())).findFirst().orElseThrow();
+        assertEquals(56.30, tagesgeld.interest(), 0.01);
+        assertEquals(10037.33, tagesgeld.avgBalance(), 0.02);
+        assertNotNull(tagesgeld.ratePa(), "Effektiver Zinssatz darf bei Saldenbasis nicht null sein");
+        assertEquals(2.28, tagesgeld.ratePa(), 0.05);
+        assertNotNull(analysis.interestOverview(from, to).weightedAvgRatePa(),
+                "Gewichteter Durchschnittszins muss berechenbar sein");
+
+        var wealth = analysis.wealthSeries(from, to);
+        assertEquals(3, wealth.size());
+        assertEquals(19151.54, wealth.get(2).totalAssets(), 0.01,
+                "Vermögensentwicklung muss Kontosalden + Depotmarktwert zeigen");
+
+        var forecasts = analysis.accountForecasts();
+        var tgForecast = forecasts.stream().filter(f -> "Tagesgeld".equals(f.type())).findFirst().orElseThrow();
+        assertEquals(10056.30, tgForecast.lastSaldo(), 0.01);
+        assertTrue(tgForecast.ratePa() > 0);
+        assertTrue(tgForecast.forecast12Months() > 0);
+
+        // REQ-AN-001: Depot-Umsaetze sind zeitraumgefiltert auswertbar
+        assertEquals(2, analysis.readInterpretedDepotUmsatz(null, null).size());
+        assertEquals(1, analysis.readInterpretedDepotUmsatz(LocalDate.of(2026, 3, 1), to).size());
+    }
+
+    @Test
+    void manualRateChangesAreShownSegmentedAndRetroactively() throws Exception {
+        AppProperties props = new AppProperties();
+        props.setWorkdir(tempDir.toString());
+        props.setOllamaEndpoint("");
+        WorkspaceService workspace = new WorkspaceService(props);
+        workspace.init();
+
+        OverridesService overridesService = new OverridesService(workspace);
+        AnalysisService analysis = new AnalysisService(workspace, overridesService);
+        new DemoDataService(workspace).seedDemoInput();
+        PipelineService pipeline = new PipelineService(workspace, new PdfTextExtractor(),
+                new MetadataExtractor(new MappingService(workspace)), new StatusStore(),
+                new OllamaService(props), overridesService, new MappingService(workspace));
+        pipeline.runPipeline("test");
+
+        String iban = "DE00777766665555444433";
+        overridesService.addRateEntry(iban, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 2, 28), 2.0);
+        overridesService.addRateEntry(iban, LocalDate.of(2026, 3, 1), null, 3.0);
+
+        var row = analysis.interestByAccount(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 3, 31)).stream()
+                .filter(i -> iban.equals(i.iban())).findFirst().orElseThrow();
+        assertEquals(2.34, row.manualRatePa(), 0.02, "Tagegewichteter Mischzins über beide Zinsperioden");
+        assertEquals(2, row.segments().size(), "Zinswechsel muss segmentiert ausgewiesen werden");
+        assertTrue(row.rateNote().contains("Zinswechsel"));
+        assertEquals(2.28, row.ratePa(), 0.05, "Effektiver Zinssatz aus Buchungen bleibt sichtbar");
+    }
+
+    private Path findCsv(Path dir, String excludeSuffix) throws Exception {
+        try (Stream<Path> s = Files.walk(dir)) {
+            return s.filter(Files::isRegularFile)
+                    .filter(p -> p.toString().endsWith(".csv")
+                            && !p.toString().endsWith(excludeSuffix)
+                            && !p.toString().endsWith("_umsaetze.csv"))
+                    .findFirst().orElseThrow();
+        }
+    }
+}
