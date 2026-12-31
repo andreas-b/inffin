@@ -105,7 +105,7 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST4-003 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST4-004 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ST4-005 | OllamaServiceLocalOnlyTest#localOllamaClassificationIsValidated, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-ST4-006 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
+| REQ-ST4-006 | WebUiIntegrationTest#reinterpretKeepsConvertedAndRebuildsInterpretedOnly |
 | REQ-ST4-007 | WebUiIntegrationTest#demoSeedAndRunProcessesEndToEnd, AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ST4-008 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ST4-010 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, AnalysisBalancesTest#manualRateChangesAreShownSegmentedAndRetroactively |
@@ -116,12 +116,12 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-TEST-002 | LocalOnlyConfigTest#logsAndTestFixturesContainNoRealFinancialData |
 | REQ-UI-001 | WebUiIntegrationTest#dashboardLoads, WebUiIntegrationTest#invalidPdfIsMarkedAsClarification |
 | REQ-UI-002 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
-| REQ-UI-003 | WebUiIntegrationTest#analysisPeriodFilterLimitsBookings, WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |
+| REQ-UI-003 | WebUiIntegrationTest#analysisPeriodFilterLimitsBookings, WebUiIntegrationTest#analysisSupportsKontoTypKategorieGegenparteiFilter |
 | REQ-UI-004 | WebUiIntegrationTest#categoriesPageSupportsProposeAndConsolidation, WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
 | REQ-UI-005 | LocalOnlyConfigTest#templatesAndStaticAssetsHaveNoExternalRuntimeDependencies |
 | REQ-UI-006 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |
 | REQ-UI-007 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |
-| REQ-UI-008 | WebUiIntegrationTest#invalidPdfIsMarkedAsClarification |
+| REQ-UI-008 | WebUiIntegrationTest#invalidPdfIsMarkedAsClarification, WebUiIntegrationTest#dashboardLoads |
 | REQ-UI-009 | WebUiIntegrationTest#analysisPeriodFilterLimitsBookings |
 | REQ-UI-010 | WebUiIntegrationTest#invalidCustomPeriodShowsValidationAndExportCarriesPeriod |
 | REQ-UI-011 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus |

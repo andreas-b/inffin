@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="de" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Inffin Finance - Verarbeitungsprotokoll</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+    <div><strong>Inffin Finance</strong></div>
+    <nav style="margin-top:8px;">
+        <a href="/">Übersicht</a>
+        <a href="/stage?name=input">Input</a>
+        <a href="/stage?name=sorted">Sorted</a>
+        <a href="/stage?name=converted">Converted</a>
+        <a href="/stage?name=interpreted">Interpreted</a>
+        <a href="/analysis">Auswertung</a>
+        <a href="/mappings">Mappings</a>
+        <a href="/categories">Kategorien</a>
+        <a href="/log" class="active">Protokoll</a>
+    </nav>
+</header>
+<main>
+    <h2>Verarbeitungsprotokoll (lokal)</h2>
+    <p class="small muted">Persistiertes lokales Protokoll ohne vertrauliche Rohdaten (REQ-APP-006, REQ-SEC-002, REQ-UI-008). Datei: <code th:text="${logPath}"></code></p>
+
+    <div class="card">
+        <h3>Aktuelle Statusereignisse (Sitzung)</h3>
+        <table>
+            <thead><tr><th>Zeit</th><th>Stufe</th><th>Datei</th><th>Status</th><th>Meldung</th></tr></thead>
+            <tbody>
+            <tr th:each="s : ${statuses}">
+                <td th:text="${#temporals.format(s.time, 'yyyy-MM-dd HH:mm:ss')}"></td>
+                <td th:text="${s.stage}"></td>
+                <td th:text="${s.file}"></td>
+                <td th:text="${s.state}"></td>
+                <td th:text="${s.message}"></td>
+            </tr>
+            <tr th:if="${#lists.isEmpty(statuses)}"><td colspan="5" class="muted">Keine Statusereignisse.</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h3>Persistiertes Protokoll (letzte 500 Zeilen)</h3>
+        <pre style="white-space:pre-wrap; font-size:12px; max-height:500px; overflow:auto;" th:text="${#strings.listJoin(logLines, '\n')}"></pre>
+        <div th:if="${#lists.isEmpty(logLines)}" class="muted">Noch keine Protokolldatei vorhanden.</div>
+    </div>
+</main>
+</body>
+</html>

@@ -8,7 +8,7 @@ spring:
 
 server:
   address: 127.0.0.1
-  port: 8077
+  port: 8080
 
 inffin:
   workdir: "."

@@ -206,18 +206,31 @@ public class DashboardController {
                               @RequestParam(required = false) String to,
                               @RequestParam(required = false) String month,
                               @RequestParam(required = false) String year,
+                              @RequestParam(required = false) String konto,
+                              @RequestParam(required = false) String typ,
+                              @RequestParam(required = false) String kategorie,
+                              @RequestParam(required = false) String gegenpartei,
                               RedirectAttributes ra) {
         String q = (question != null && !question.isBlank()) ? question : questionText;
         LocalDate today = LocalDate.now();
         ResolvedPeriod period = resolvePeriod(preset, from, to, month, year, today);
-        var summary = analysisService.summarize(period.from(), period.to());
-        var bookings = analysisService.readInterpretedBookings(period.from(), period.to()).stream().limit(120).toList();
+        var summary = analysisService.summarize(period.from(), period.to(), konto, typ, kategorie, gegenpartei);
+        var bookings = analysisService.readInterpretedBookings(period.from(), period.to()).stream()
+                .filter(r -> matchesFilter(r.get("iban"), konto) || matchesFilter(r.get("kontoinhaber"), konto))
+                .filter(r -> matchesFilter(r.get("kontotyp"), typ))
+                .filter(r -> matchesFilter(r.get("kategorie_haupt"), kategorie))
+                .filter(r -> matchesFilter(r.get("gegenpartei_normalisiert"), gegenpartei) || matchesFilter(r.get("gegenpartei_raw"), gegenpartei))
+                .limit(120).toList();
         var interests = analysisService.interestByAccount(period.from(), period.to());
         var forecasts = analysisService.accountForecasts();
         StringBuilder ctx = new StringBuilder();
-        ctx.append("Zeitraum: ").append(period.label()).append(" | Konten: ").append(forecasts.size())
-                .append(" | Buchungsauszug: ").append(bookings.size()).append(" von ")
-                .append(analysisService.readInterpretedBookings(period.from(), period.to()).size()).append("\n");
+        ctx.append("Zeitraum: ").append(period.label())
+                .append(" | Filter konto=").append(konto == null ? "" : konto)
+                .append(" typ=").append(typ == null ? "" : typ)
+                .append(" kategorie=").append(kategorie == null ? "" : kategorie)
+                .append(" gegenpartei=").append(gegenpartei == null ? "" : gegenpartei)
+                .append(" | Konten: ").append(forecasts.size())
+                .append(" | Buchungsauszug: ").append(bookings.size()).append(" (gefiltert)\n");
         ctx.append("Einnahmen: ").append(summary.income()).append(", Ausgaben: ").append(summary.expenses()).append(", Netto: ").append(summary.netCashflow()).append("\n");
         ctx.append("Top Kategorien: ").append(summary.topCategories()).append("\n");
         ctx.append("Top Gegenparteien: ").append(summary.topParties()).append("\n");
@@ -243,6 +256,10 @@ public class DashboardController {
         ra.addAttribute("to", to == null ? "" : to);
         if (month != null) ra.addAttribute("month", month);
         if (year != null) ra.addAttribute("year", year);
+        if (konto != null) ra.addAttribute("konto", konto);
+        if (typ != null) ra.addAttribute("typ", typ);
+        if (kategorie != null) ra.addAttribute("kategorie", kategorie);
+        if (gegenpartei != null) ra.addAttribute("gegenpartei", gegenpartei);
         return "redirect:/analysis";
     }
 
@@ -316,6 +333,23 @@ public class DashboardController {
         } catch (Exception ignored) {
             return new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1);
         }
+    }
+
+    @GetMapping("/log")
+    public String log(Model model) {
+        java.util.List<String> lines = java.util.List.of();
+        Path p = workspace.baseDir().resolve("verarbeitungsprotokoll.jsonl");
+        if (Files.exists(p)) {
+            try {
+                java.util.List<String> all = Files.readAllLines(p);
+                int from = Math.max(0, all.size() - 500);
+                lines = all.subList(from, all.size());
+            } catch (Exception ignored) {}
+        }
+        model.addAttribute("logLines", lines);
+        model.addAttribute("logPath", p.toString());
+        model.addAttribute("statuses", statusStore.all());
+        return "log";
     }
 
     @GetMapping("/backup.zip")

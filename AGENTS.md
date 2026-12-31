@@ -8,7 +8,7 @@ Verbindliche fachliche Grundlage ist die Spec: [`docs/finanzuebersicht-spec-v1.m
 - **Zweck:** Lokale Webanwendung zur Übersicht persönlicher Finanzen auf Basis lokal abgelegter Kontoauszüge (PDF).
 - **Stack:** Java 21+, Spring Boot 3.4, Thymeleaf, PDFBox, Commons CSV, Jackson, Maven.
 - **Ablage/Artefakt:** ausführbares Spring-Boot-JAR (`mvn clean package`).
-- **UI:** lokale WebUI (Deutsch), Standard `http://127.0.0.1:8077`.
+- **UI:** lokale WebUI (Deutsch), Standard `http://127.0.0.1:8080`.
 
 ## 2) Harte Randbedingungen (nicht verletzen)
 
@@ -36,7 +36,7 @@ mvn spring-boot:run       # lokal starten
 
 - Spring-Konfig: `src/main/resources/application.yml` (Defaults). Optionaler Import: `optional:file:./config.yml` (Start-/Arbeitsverzeichnis).
 - Relevante Keys:
-  - `server.port` (UI-Port, Default 8077) / `server.address` (muss lokal bleiben)
+  - `server.port` (UI-Port, Default 8080) / `server.address` (muss lokal bleiben)
   - `inffin.workdir` (Default `.`; im Repo-`config.yml` z. B. `../inffin_workspace`)
   - `inffin.scan-interval-seconds`, `inffin.ollama-endpoint`, `inffin.ollama-model`
 - **Arbeitsverzeichnis-Struktur** (unter `inffin.workdir`):
