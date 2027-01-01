@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Lokaler Mock-Ollama-Endpunkt für Tests (synthetisch, kein Netzwerk nach außen). */
 public final class MockOllama implements AutoCloseable {
@@ -16,9 +17,13 @@ public final class MockOllama implements AutoCloseable {
     private final ObjectMapper mapper = new ObjectMapper();
     private volatile boolean failExtraction = false;
     private volatile boolean failValidation = false;
+    private final AtomicInteger bookingExtractions = new AtomicInteger();
+    private final AtomicInteger depotExtractions = new AtomicInteger();
 
     public void setFailExtraction(boolean v) { this.failExtraction = v; }
     public void setFailValidation(boolean v) { this.failValidation = v; }
+    public int bookingExtractions() { return bookingExtractions.get(); }
+    public int depotExtractions() { return depotExtractions.get(); }
 
     public MockOllama() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -49,6 +54,11 @@ public final class MockOllama implements AutoCloseable {
     }
 
     private String responseForPrompt(String prompt) {
+        if (prompt.startsWith("Extrahiere Buchungen aus einem lokalen Kontoauszug.")) {
+            bookingExtractions.incrementAndGet();
+        } else if (prompt.startsWith("Extrahiere Depotdaten aus einem lokalen Depot-/Kontoauszug.")) {
+            depotExtractions.incrementAndGet();
+        }
         if (prompt.contains("Prüfe, ob die extrahierten Kontoauszug-Metadaten")) {
             boolean valid = !failValidation && !prompt.contains("auszugserstellungsdatum=1990-01-01");
             String correctedDate = "";

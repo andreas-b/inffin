@@ -364,8 +364,15 @@ public class AnalysisService {
     public List<AccountForecast> accountForecasts() {
         List<Map<String, String>> bookings = readInterpretedBookings(null, null);
         List<Map<String, String>> bestand = readInterpretedDepotBestand();
+        List<Map<String, String>> depotTransactions = readInterpretedDepotUmsatz(null, null);
         Map<String, List<Map<String, String>>> byAccount = bookings.stream()
-                .collect(Collectors.groupingBy(b -> b.getOrDefault("iban", "") + "|" + b.getOrDefault("kontotyp", "") + "|" + b.getOrDefault("bank", "") + "|" + b.getOrDefault("kontoinhaber", "")));
+                .collect(Collectors.groupingBy(this::accountKey));
+        for (Map<String, String> row : bestand) {
+            byAccount.computeIfAbsent(accountKey(row), ignored -> new ArrayList<>()).add(row);
+        }
+        for (Map<String, String> row : depotTransactions) {
+            byAccount.computeIfAbsent(accountKey(row), ignored -> new ArrayList<>()).add(row);
+        }
 
         List<AccountForecast> out = new ArrayList<>();
         for (var e : byAccount.entrySet()) {
@@ -385,7 +392,19 @@ public class AnalysisService {
                 String bt = b.getOrDefault("buchungstyp", "");
                 double abs = parseDouble(b.get("betrag_abs"));
                 if (abs == 0) abs = Math.abs(parseDouble(b.get("betrag")));
-                if ("Zins".equalsIgnoreCase(bt)) zins += abs;
+                if ("Zins".equalsIgnoreCase(bt) || "Dividende".equalsIgnoreCase(bt)
+                        || "Kapitalertrag".equalsIgnoreCase(bt)) {
+                    double amount = parseDouble(b.get("umsatzbetrag"));
+                    zins += amount != 0 ? amount
+                            : ("-".equals(b.get("betrag_vorzeichen")) ? -abs : abs);
+                }
+                double feesAndTaxes = Math.abs(parseDouble(b.get("gebuehren")))
+                        + Math.abs(parseDouble(b.get("steuern")));
+                if (feesAndTaxes != 0) {
+                    zins -= feesAndTaxes;
+                } else if ("Gebühr".equalsIgnoreCase(bt) || "Steuer".equalsIgnoreCase(bt)) {
+                    zins -= abs;
+                }
                 double saldo = parseDouble(b.get("saldo_nach_buchung"));
                 if (saldo != 0) { balanceSum += saldo; balanceCount++; }
                 LocalDate d = parseDate(b.get("buchungsdatum"));
@@ -417,16 +436,16 @@ public class AnalysisService {
                 assumption = "Zins p.a. aus Zinsgutschriften/Ø Saldo (annualisiert) oder manuellem Override. " + manual.note() + ". Prognose = Bestand*Satz + Ø Monatsnetto*12.";
             } else if ("Depot".equalsIgnoreCase(type)) {
                 double market = bestand.stream()
-                        .filter(b -> iban.equals(b.getOrDefault("iban", "")))
+                        .filter(b -> e.getKey().equals(accountKey(b)))
                         .mapToDouble(b -> parseDouble(b.get("marktwert")))
                         .sum();
                 double basis = market;
-                ratePa = (basis > 0 && zins > 0) ? (zins / basis) * 100.0 : 0.0;
-                if (ratePa > 0 && first != null && last != null) { long days = java.time.temporal.ChronoUnit.DAYS.between(first,last); if (days>=30 && days<330) ratePa = ratePa * (365.0/days); else if (days>400) ratePa = ratePa * (365.0/days); }
+                ratePa = (basis > 0 && zins != 0) ? (zins / basis) * 100.0 : 0.0;
+                if (ratePa != 0 && first != null && last != null) { long days = java.time.temporal.ChronoUnit.DAYS.between(first,last); if (days>=30 && days<330) ratePa = ratePa * (365.0/days); else if (days>400) ratePa = ratePa * (365.0/days); }
                 ManualRateResolution manual = resolveManualRateForPeriod(iban, null, null);
                 if (manual.ratePa() != null) { ratePa = manual.ratePa(); source = manual.source(); }
                 forecastAmount = basis * (ratePa / 100.0);
-                assumption = "Depot: Rendite-Näherung aus Zins/Dividende relativ zum aktuellen Marktwert (annualisiert) oder manuelles Override; keine Kursprognose. " + manual.note() + ".";
+                assumption = "Depot: Netto aus Zins/Dividende/Kapitalertrag abzüglich Gebühren/Steuern relativ zum aktuellen Marktwert (annualisiert) oder manuelles Override; keine Kursprognose. " + manual.note() + ".";
             } else {
                 ratePa = 0.0;
                 ManualRateResolution manual = resolveManualRateForPeriod(iban, null, null);
@@ -452,6 +471,11 @@ public class AnalysisService {
             out.add(r);
         }
         return out;
+    }
+
+    private String accountKey(Map<String, String> row) {
+        return row.getOrDefault("iban", "") + "|" + row.getOrDefault("kontotyp", "") + "|"
+                + row.getOrDefault("bank", "") + "|" + row.getOrDefault("kontoinhaber", "");
     }
     private boolean isBlank(String s) { return s == null || s.isBlank(); }
     private boolean containsIgnoreCase(String value, String needle) {
