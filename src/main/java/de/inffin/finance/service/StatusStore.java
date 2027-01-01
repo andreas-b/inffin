@@ -46,6 +46,20 @@ public class StatusStore {
         }
     }
 
+    public List<StageStatus> find(String stage, String file, int limit) {
+        int max = Math.max(1, Math.min(limit, 200));
+        List<StageStatus> out = new ArrayList<>();
+        synchronized (statuses) {
+            for (StageStatus s : statuses) {
+                if (stage != null && !stage.isBlank() && !stage.equals(s.getStage())) continue;
+                if (file != null && !file.isBlank() && !file.equals(s.getFile())) continue;
+                out.add(s);
+                if (out.size() >= max) break;
+            }
+        }
+        return out;
+    }
+
     public void markScan() { lastScan.set(Instant.now()); }
     public Instant lastScan() { return lastScan.get(); }
     public void setLastRunMessage(String msg) { lastRunMessage.set(msg); }

@@ -18,5 +18,8 @@ inffin:
   interpreted-dir: "Interpreted"
   scan-interval-seconds: 30
   ollama-endpoint: "http://localhost:11434"
-  ollama-model: ""
+  ollama-model: "qwen2.5:7b-instruct"
+  ollama-keep-alive: "10m"
+  ollama-num-predict: 400
+  ollama-temperature: 0.1
   demo-mode: false

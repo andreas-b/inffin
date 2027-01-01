@@ -32,6 +32,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.web.bind.annotation.ResponseBody;
 
 @Controller
 public class DashboardController {
@@ -46,6 +50,12 @@ public class DashboardController {
     private final ChartSvgService chartSvgService;
     private final CategoryService categoryService;
     private static final DateTimeFormatter UI_DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+    private final ExecutorService retryExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "clarification-retry");
+        t.setDaemon(true);
+        return t;
+    });
+    private final java.util.Set<String> runningRetries = ConcurrentHashMap.newKeySet();
 
     public DashboardController(PipelineService pipelineService, StatusStore statusStore, WorkspaceService workspace,
                                AnalysisService analysisService, DemoDataService demoDataService, OllamaService ollamaService,
@@ -105,13 +115,61 @@ public class DashboardController {
     }
     @PostMapping("/clarification/retry")
     public String retryClarification(@RequestParam String fileName, RedirectAttributes ra) {
-        try {
-            pipelineService.retryClarificationWithOllama(fileName);
-            ra.addFlashAttribute("message", "Retry ausgeführt für " + fileName + ". Bitte Status prüfen.");
-        } catch (Exception e) {
-            ra.addFlashAttribute("message", "Retry fehlgeschlagen: " + e.getMessage());
+        String safeName = fileName == null ? "" : fileName.trim();
+        if (safeName.isEmpty()) {
+            ra.addFlashAttribute("message", "Retry fehlgeschlagen: Dateiname fehlt.");
+            return "redirect:/stage?name=sorted";
         }
-        return "redirect:/stage?name=sorted";
+        if (!runningRetries.add(safeName)) {
+            ra.addFlashAttribute("message", "Retry laeuft bereits fuer " + safeName + ". Bitte Status unten abwarten.");
+            return "redirect:/stage?name=sorted&retryFile=" + urlEncode(safeName);
+        }
+        statusStore.add(new de.inffin.finance.model.StageStatus("Stufe2", safeName, "INFO",
+                "Retry angefordert (UI): " + safeName + " wird im Hintergrund verarbeitet.", null));
+        retryExecutor.submit(() -> {
+            try {
+                pipelineService.retryClarificationWithOllama(safeName);
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                statusStore.add(new de.inffin.finance.model.StageStatus("Stufe2", safeName, "FEHLER",
+                        "Retry fehlgeschlagen: " + msg, null));
+            } finally {
+                runningRetries.remove(safeName);
+            }
+        });
+        ra.addFlashAttribute("message", "Retry gestartet fuer " + safeName + ". Der Live-Status wird unten aktualisiert.");
+        return "redirect:/stage?name=sorted&retryFile=" + urlEncode(safeName);
+    }
+
+    @GetMapping("/api/status")
+    @ResponseBody
+    public java.util.List<java.util.Map<String, Object>> apiStatus(@RequestParam(required = false) String file,
+                                                                   @RequestParam(required = false) String stage,
+                                                                   @RequestParam(required = false, defaultValue = "20") int limit) {
+        return statusStore.find(stage, file, limit).stream().map(s -> {
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("timestamp", s.getTimestamp() != null ? s.getTimestamp().toString() : "");
+            m.put("stage", s.getStage());
+            m.put("file", s.getFile());
+            m.put("state", s.getState());
+            m.put("message", s.getMessage());
+            m.put("target", s.getTarget());
+            return m;
+        }).toList();
+    }
+
+    @GetMapping("/api/retry-status")
+    @ResponseBody
+    public java.util.Map<String, Object> apiRetryStatus(@RequestParam String file) {
+        String safeName = file == null ? "" : file.trim();
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("file", safeName);
+        m.put("running", runningRetries.contains(safeName));
+        return m;
+    }
+
+    private String urlEncode(String s) {
+        return java.net.URLEncoder.encode(s, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     @PostMapping("/rebuild")
@@ -631,3 +689,4 @@ public class DashboardController {
 
     public record ResolvedPeriod(LocalDate from, LocalDate to, String preset, String label, String validationError) {}
 }
+

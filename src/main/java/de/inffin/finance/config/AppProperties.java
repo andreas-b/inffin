@@ -11,7 +11,10 @@ public class AppProperties {
     private String interpretedDir = "Interpreted";
     private int scanIntervalSeconds = 30;
     private String ollamaEndpoint = "http://localhost:11434";
-    private String ollamaModel = "";
+    private String ollamaModel = "qwen2.5:7b-instruct";
+    private String ollamaKeepAlive = "10m";
+    private int ollamaNumPredict = 400;
+    private double ollamaTemperature = 0.1;
     private boolean demoMode = false;
 
     public String getWorkdir() { return workdir; }
@@ -30,6 +33,12 @@ public class AppProperties {
     public void setOllamaEndpoint(String ollamaEndpoint) { this.ollamaEndpoint = ollamaEndpoint; }
     public String getOllamaModel() { return ollamaModel; }
     public void setOllamaModel(String ollamaModel) { this.ollamaModel = ollamaModel; }
+    public String getOllamaKeepAlive() { return ollamaKeepAlive; }
+    public void setOllamaKeepAlive(String ollamaKeepAlive) { this.ollamaKeepAlive = ollamaKeepAlive; }
+    public int getOllamaNumPredict() { return ollamaNumPredict; }
+    public void setOllamaNumPredict(int ollamaNumPredict) { this.ollamaNumPredict = ollamaNumPredict; }
+    public double getOllamaTemperature() { return ollamaTemperature; }
+    public void setOllamaTemperature(double ollamaTemperature) { this.ollamaTemperature = ollamaTemperature; }
     public boolean isDemoMode() { return demoMode; }
     public void setDemoMode(boolean demoMode) { this.demoMode = demoMode; }
 }

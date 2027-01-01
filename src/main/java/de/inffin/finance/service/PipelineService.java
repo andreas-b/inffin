@@ -674,6 +674,7 @@ public class PipelineService {
     private String renderInterpretedBooking(List<org.apache.commons.csv.CSVRecord> records) throws IOException {
         String[] header = {"datensatz_id","schema_version","quelle_datei","bank","kontotyp","iban","kontoinhaber","buchungsdatum","wertstellungsdatum","monat","jahr","betrag","betrag_abs","betrag_vorzeichen","saldo_nach_buchung","waehrung","buchungsart","beschreibung_raw","gegenpartei_raw","gegenpartei_normalisiert","verwendungszweck_normalisiert","kategorie_haupt","kategorie_unter","buchungstyp","steuerrelevant","zinssatz_pa","prognose_satz_pa","prognose_quelle","konfidenz","klassifikation_quelle","modell_oder_regel","interpretationszeitpunkt","override_aktiv","rohdaten"};
         StringWriter sw = new StringWriter();
+        java.util.Map<String, OllamaService.ClassificationResult> llmCache = new java.util.HashMap<>();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
             for (org.apache.commons.csv.CSVRecord r : records) {
                 String buchungsdatum = fmtDateOrEmpty(get(r, "buchungsdatum"));
@@ -696,7 +697,12 @@ public class PipelineService {
                 String cpNormFinal = cpNorm;
                 // REQ-CAT-008: rule result wins over LLM proposal; LLM only fills gaps.
                 if ("Sonstiges".equals(kat) || "Sonstiges".equals(buchungstyp)) {
-                    var llm = ollamaService.classifyBooking(rawDesc, cpRaw, amountStr, buchungstyp);
+                    String cacheKey = (normalizeParty(rawDesc) + "|" + normalizeParty(cpRaw) + "|" + sign + "|" + buchungstyp).toLowerCase(Locale.ROOT);
+                    OllamaService.ClassificationResult llm = llmCache.get(cacheKey);
+                    if (llm == null) {
+                        llm = ollamaService.classifyBooking(rawDesc, cpRaw, amountStr, buchungstyp);
+                        llmCache.put(cacheKey, llm);
+                    }
                     if (llm.ok()) {
                         if ("Sonstiges".equals(kat)) {
                             kat = llm.kategorieHaupt();
@@ -753,6 +759,7 @@ public class PipelineService {
     private String renderInterpretedDepotBestand(List<org.apache.commons.csv.CSVRecord> records) throws IOException {
         String[] header = {"datensatz_id","schema_version","quelle_datei","bank","kontotyp","iban","kontoinhaber","stichtag","monat","jahr","isin","wertpapiername","stueckzahl","kurs","kursdatum","marktwert","waehrung","kategorie_haupt","kategorie_unter","prognose_satz_pa","prognose_quelle","konfidenz","klassifikation_quelle","modell_oder_regel","interpretationszeitpunkt","override_aktiv","rohdaten"};
         StringWriter sw = new StringWriter();
+        java.util.Map<String, OllamaService.ClassificationResult> llmCache = new java.util.HashMap<>();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
             for (org.apache.commons.csv.CSVRecord r : records) {
                 LocalDate d = parseIsoDate(get(r,"auszugsdatum"));
@@ -768,6 +775,7 @@ public class PipelineService {
     private String renderInterpretedDepotUmsatz(List<org.apache.commons.csv.CSVRecord> records) throws IOException {
         String[] header = {"datensatz_id","schema_version","quelle_datei","bank","kontotyp","iban","kontoinhaber","buchungsdatum","monat","jahr","umsatzart","isin","wertpapiername","stueckzahl","kurs","umsatzbetrag","betrag_abs","betrag_vorzeichen","gebuehren","steuern","waehrung","beschreibung_raw","gegenpartei_normalisiert","kategorie_haupt","kategorie_unter","buchungstyp","steuerrelevant","prognose_satz_pa","prognose_quelle","konfidenz","klassifikation_quelle","modell_oder_regel","interpretationszeitpunkt","override_aktiv","rohdaten"};
         StringWriter sw = new StringWriter();
+        java.util.Map<String, OllamaService.ClassificationResult> llmCache = new java.util.HashMap<>();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
             for (org.apache.commons.csv.CSVRecord r : records) {
                 LocalDate d = parseIsoDate(get(r,"valuta_datum"));

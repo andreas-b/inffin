@@ -96,6 +96,11 @@ public class MetadataExtractor {
                     String value = trimmed.substring(trimmed.indexOf(':') + 1).trim();
                     if (!value.isEmpty()) return value;
                 }
+                if (lower.startsWith(needle + " ") || lower.equals(needle)) {
+                    String value = trimmed.substring(Math.min(trimmed.length(), label.length())).trim();
+                    value = value.replaceFirst("^[:\\-]\\s*", "").trim();
+                    if (!value.isEmpty()) return value;
+                }
             }
         }
         return null;

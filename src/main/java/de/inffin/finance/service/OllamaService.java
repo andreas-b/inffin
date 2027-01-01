@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import de.inffin.finance.config.AppProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -17,6 +19,7 @@ import java.util.Set;
 
 @Service
 public class OllamaService {
+    private static final Logger log = LoggerFactory.getLogger(OllamaService.class);
     private static final Set<String> BASELINE_CATEGORIES = Set.of(
             "Einkommen", "Wohnen", "Versorger", "Lebensmittel", "Mobilität", "Gesundheit",
             "Versicherungen", "Freizeit", "Shopping", "Abos/Kommunikation", "Steuern",
@@ -105,6 +108,8 @@ public class OllamaService {
             body.put("stream", false);
             body.put("prompt", prompt);
             body.put("format", "json");
+            applyCommonOptions(body);
+            long started = System.nanoTime();
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint.replaceAll("/$", "") + "/api/generate"))
                     .timeout(Duration.ofSeconds(20))
@@ -112,10 +117,15 @@ public class OllamaService {
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
                     .build();
             HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            long ms = (System.nanoTime() - started) / 1_000_000;
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                log.warn("Ollama classify fehlgeschlagen: http={} dauerMs={}", resp.statusCode(), ms);
                 return ClassificationResult.fallback("Ollama HTTP " + resp.statusCode());
             }
             JsonNode root = mapper.readTree(resp.body());
+            log.info("Ollama classify ok: dauerMs={} loadMs={} evalMs={}", ms,
+                    root.path("load_duration").asLong(0) / 1_000_000,
+                    root.path("eval_duration").asLong(0) / 1_000_000);
             String responseText = root.path("response").asText("");
             JsonNode json = mapper.readTree(responseText);
             if (!json.isObject()) {
@@ -259,6 +269,8 @@ public class OllamaService {
         body.put("stream", false);
         body.put("prompt", prompt);
         body.put("format", "json");
+        applyCommonOptions(body);
+        long started = System.nanoTime();
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint.replaceAll("/$", "") + "/api/generate"))
                 .timeout(Duration.ofSeconds(timeoutSeconds))
@@ -266,11 +278,29 @@ public class OllamaService {
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
                 .build();
         HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+        long ms = (System.nanoTime() - started) / 1_000_000;
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            log.warn("Ollama generate fehlgeschlagen: http={} dauerMs={}", resp.statusCode(), ms);
             throw new IllegalStateException("HTTP " + resp.statusCode());
         }
         JsonNode root = mapper.readTree(resp.body());
+        log.info("Ollama generate ok: dauerMs={} loadMs={} evalMs={} model={}",
+                ms,
+                root.path("load_duration").asLong(0) / 1_000_000,
+                root.path("eval_duration").asLong(0) / 1_000_000,
+                model);
         return root.path("response").asText("");
+    }
+
+    private void applyCommonOptions(ObjectNode body) {
+        String keepAlive = props.getOllamaKeepAlive();
+        if (keepAlive != null && !keepAlive.isBlank()) {
+            body.put("keep_alive", keepAlive.trim());
+        }
+        ObjectNode options = body.putObject("options");
+        options.put("temperature", props.getOllamaTemperature());
+        int numPredict = props.getOllamaNumPredict();
+        if (numPredict > 0) options.put("num_predict", numPredict);
     }
 
     private String truncate(String s, int max) {
@@ -317,6 +347,8 @@ public class OllamaService {
             ctx.put("content", "Datenkontext (lokal):\n" + systemContext + "\n\nAufgabe/Frage:\n" + userPrompt);
             messages.add(ctx);
             body.set("messages", messages);
+            applyCommonOptions(body);
+            long started = System.nanoTime();
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint.replaceAll("/$", "") + "/api/chat"))
                     .timeout(Duration.ofSeconds(60))
@@ -324,8 +356,15 @@ public class OllamaService {
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
                     .build();
             HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() < 200 || resp.statusCode() >= 300) return "Ollama-Fehler HTTP " + resp.statusCode() + ": " + resp.body();
+            long ms = (System.nanoTime() - started) / 1_000_000;
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                log.warn("Ollama chat fehlgeschlagen: http={} dauerMs={}", resp.statusCode(), ms);
+                return "Ollama-Fehler HTTP " + resp.statusCode() + ": " + resp.body();
+            }
             JsonNode root = mapper.readTree(resp.body());
+            log.info("Ollama chat ok: dauerMs={} loadMs={} evalMs={}", ms,
+                    root.path("load_duration").asLong(0) / 1_000_000,
+                    root.path("eval_duration").asLong(0) / 1_000_000);
             return root.path("message").path("content").asText("(keine Antwort)");
         } catch (Exception e) {
             return "Ollama nicht erreichbar oder Fehler: " + e.getClass().getSimpleName() + " - " + (e.getMessage() == null ? "" : e.getMessage());

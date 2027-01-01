@@ -37,11 +37,21 @@
             </div>
             <div class="small muted" th:text="${c.reason}"></div>
             <div class="small muted">Konfidenz: <span th:text="${#numbers.formatDecimal(c.confidence,1,2)}"></span></div>
-            <form method="post" action="/clarification/retry" style="margin-top:8px;">
+            <form method="post" action="/clarification/retry" style="margin-top:8px;" class="retry-form" th:attr="data-file=${c.fileName}">
                 <input type="hidden" name="fileName" th:value="${c.fileName}">
-                <button type="submit" class="secondary">Erneut mit Ollama einsortieren</button>
+                <button type="submit" class="secondary retry-btn">Erneut mit Ollama einsortieren</button>
                 <span class="small muted">Erstellt/optimiert Mapping per lokalem Ollama und versucht automatische Einsortierung erneut.</span>
+                <span class="small muted retry-running" style="display:none; margin-left:8px;">Läuft... Status wird aktualisiert.</span>
             </form>
+            <div class="retry-status card" th:attr="data-file=${c.fileName}" style="margin-top:8px; padding:8px; background:#fafafa;">
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <strong class="small">Live-Status (Ollama/Sortierung)</strong>
+                    <button type="button" class="secondary retry-refresh small" th:attr="data-file=${c.fileName}">Status aktualisieren</button>
+                    <span class="small muted retry-state"></span>
+                </div>
+                <div class="small muted retry-meta" style="margin-top:4px;">Zeigt was gerade gemacht wird und was gemacht wurde (inkl. konkreter Fehlergrund).</div>
+                <ul class="small retry-log" style="margin:8px 0 0 16px; padding:0;"></ul>
+            </div>
             <form method="post" action="/clarification/resolve" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:end;">
                 <input type="hidden" name="fileName" th:value="${c.fileName}">
                 <label>Bank<input type="text" name="bank" th:value="${c.bank}" required></label>
@@ -76,5 +86,114 @@
         </table>
     </div>
 </main>
+<script>
+(function () {
+  const params = new URLSearchParams(window.location.search);
+  const retryFile = params.get('retryFile') || '';
+  const panels = Array.from(document.querySelectorAll('.retry-status[data-file]'));
+  const timers = new Map();
+
+  function esc(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function fmtTs(ts) {
+    if (!ts) return '';
+    try { return new Date(ts).toLocaleString('de-DE'); } catch (e) { return ts; }
+  }
+  function isTerminal(state) {
+    return state === 'OK' || state === 'FEHLER' || state === 'KLAERUNG_NOETIG' || state === 'UEBERSPRUNGEN';
+  }
+
+  async function loadStatus(file) {
+    const panel = panels.find(p => p.dataset.file === file);
+    if (!panel) return { running: false, terminal: false };
+    const list = panel.querySelector('.retry-log');
+    const stateEl = panel.querySelector('.retry-state');
+    const metaEl = panel.querySelector('.retry-meta');
+    try {
+      const [statusResp, runningResp] = await Promise.all([
+        fetch('/api/status?stage=Stufe2&limit=30&file=' + encodeURIComponent(file), { cache: 'no-store' }),
+        fetch('/api/retry-status?file=' + encodeURIComponent(file), { cache: 'no-store' })
+      ]);
+      const items = statusResp.ok ? await statusResp.json() : [];
+      const runInfo = runningResp.ok ? await runningResp.json() : { running: false };
+      const running = !!runInfo.running;
+      const latest = items.length ? items[0] : null;
+      const terminal = latest ? isTerminal(latest.state) : false;
+
+      if (stateEl) {
+        stateEl.textContent = running ? 'Läuft gerade...' : (terminal ? ('Letzter Status: ' + latest.state) : 'Keine laufende Verarbeitung.');
+        stateEl.style.color = running ? '#8a5a00' : (latest && latest.state === 'FEHLER' ? '#b00020' : (latest && latest.state === 'KLAERUNG_NOETIG' ? '#8a5a00' : '#555'));
+      }
+      if (metaEl) {
+        if (latest) {
+          metaEl.textContent = 'Aktuell: ' + (latest.state || '') + ' – ' + (latest.message || '');
+        } else {
+          metaEl.textContent = 'Noch keine Status-Einträge für diese Datei.';
+        }
+      }
+      if (list) {
+        list.innerHTML = items.map(it => {
+          const color = it.state === 'FEHLER' ? '#b00020' : (it.state === 'OK' ? '#1a7f37' : (it.state === 'KLAERUNG_NOETIG' ? '#8a5a00' : '#333'));
+          return '<li style="margin-bottom:4px; color:' + color + ';">'
+            + '<span class="muted">' + esc(fmtTs(it.timestamp)) + '</span> '
+            + '<strong>[' + esc(it.state || '') + ']</strong> '
+            + esc(it.message || '')
+            + '</li>';
+        }).join('');
+      }
+
+      const form = document.querySelector('.retry-form[data-file="' + CSS.escape(file) + '"]');
+      if (form) {
+        const btn = form.querySelector('.retry-btn');
+        const runningEl = form.querySelector('.retry-running');
+        if (btn) { btn.disabled = running; btn.textContent = running ? 'Läuft...' : 'Erneut mit Ollama einsortieren'; }
+        if (runningEl) { runningEl.style.display = running ? 'inline' : 'none'; }
+      }
+      return { running, terminal };
+    } catch (e) {
+      if (stateEl) stateEl.textContent = 'Status konnte nicht geladen werden.';
+      return { running: false, terminal: false };
+    }
+  }
+
+  function startPolling(file) {
+    if (timers.has(file)) return;
+    const tick = async () => {
+      const r = await loadStatus(file);
+      if (!r.running) {
+        // one final load after terminal/non-running; stop polling
+        clearInterval(timers.get(file));
+        timers.delete(file);
+      }
+    };
+    tick();
+    timers.set(file, setInterval(tick, 2000));
+  }
+
+  panels.forEach(panel => {
+    const file = panel.dataset.file;
+    const refresh = panel.querySelector('.retry-refresh');
+    if (refresh) refresh.addEventListener('click', () => { loadStatus(file); });
+    loadStatus(file);
+  });
+
+  document.querySelectorAll('.retry-form').forEach(form => {
+    form.addEventListener('submit', () => {
+      const btn = form.querySelector('.retry-btn');
+      const runningEl = form.querySelector('.retry-running');
+      if (btn) { btn.disabled = true; btn.textContent = 'Läuft...'; }
+      if (runningEl) { runningEl.style.display = 'inline'; }
+      // polling will start after redirect; this just gives immediate feedback
+    });
+  });
+
+  if (retryFile) {
+    startPolling(retryFile);
+    // also keep polling briefly even if not marked running yet
+    setTimeout(() => { if (!timers.has(retryFile)) startPolling(retryFile); }, 1000);
+  }
+})();
+</script>
 </body>
 </html>
