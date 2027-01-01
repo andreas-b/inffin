@@ -180,7 +180,9 @@ class PipelineServiceTest {
                     overridesService, mappingService);
             pipeline.runPipeline("stable-id-first-pass");
             Path converted = workspace.convertedDir()
-                    .resolve(workspace.sortedDir().relativize(sortedPdf));
+                    .resolve(workspace.sortedDir().relativize(sortedPdf))
+                    .getParent()
+                    .resolve("stable.csv");
             String firstId = datasetIdForRaw(converted, "Stable purchase");
             overridesService.setBookingOverride(firstId, "Lebensmittel", "Shop");
 
