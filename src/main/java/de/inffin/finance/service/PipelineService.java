@@ -25,6 +25,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -605,9 +606,41 @@ public class PipelineService {
         String baseName = stripExt(relative.getFileName().toString());
         Path outDir = workspace.convertedDir().resolve(relative).getParent();
         if (outDir == null) return;
-        Files.deleteIfExists(outDir.resolve(baseName + ".csv"));
+        Path bookingsCsv = outDir.resolve(baseName + ".csv");
+        if (Files.exists(bookingsCsv)) migrateBookingOverrides(bookingsCsv, relative);
+        Files.deleteIfExists(bookingsCsv);
         Files.deleteIfExists(outDir.resolve(baseName + "_bestaende.csv"));
         Files.deleteIfExists(outDir.resolve(baseName + "_umsaetze.csv"));
+    }
+
+    public synchronized void prepareForRebuild() throws IOException {
+        for (Path csv : listFilesRecursive(workspace.convertedDir(), ".csv")) {
+            String fileName = csv.getFileName().toString();
+            if (fileName.endsWith("_bestaende.csv") || fileName.endsWith("_umsaetze.csv")) continue;
+            Path relative = workspace.convertedDir().relativize(csv);
+            migrateBookingOverrides(csv, relative);
+        }
+    }
+
+    private void migrateBookingOverrides(Path convertedCsv, Path sourceRelativePath) throws IOException {
+        Path source = workspace.sortedDir().resolve(sourceRelativePath).normalize();
+        if (!source.startsWith(workspace.sortedDir().normalize()) || !Files.exists(source)) return;
+        Map<String, List<String>> remapping = new HashMap<>();
+        Map<String, Integer> occurrences = new HashMap<>();
+        try (java.io.Reader reader = Files.newBufferedReader(convertedCsv);
+             org.apache.commons.csv.CSVParser records = CSVFormat.DEFAULT.builder()
+                     .setDelimiter(';').setHeader().setSkipHeaderRecord(true).build().parse(reader)) {
+            Map<String, Integer> headers = records.getHeaderMap();
+            if (headers == null || !headers.containsKey("datensatz_id") || !headers.containsKey("rohdaten")) return;
+            for (org.apache.commons.csv.CSVRecord row : records) {
+                String oldId = row.get("datensatz_id");
+                String raw = row.get("rohdaten");
+                if (raw.isBlank()) raw = fallbackBookingRaw(row);
+                String newId = stableDatasetId(source, "buchung", raw, occurrences);
+                remapping.computeIfAbsent(oldId, ignored -> new ArrayList<>()).add(newId);
+            }
+        }
+        overridesService.remapBookingOverrides(remapping);
     }
 
     private boolean convertOneForced(Path sortedPdf) throws IOException {
@@ -640,8 +673,15 @@ public class PipelineService {
         String baseName = stripExt(sortedPdf.getFileName().toString());
         String text = pdfTextExtractor.extractText(sortedPdf);
         DocumentMetadata meta = metadataExtractor.extract(text, sortedPdf.getFileName().toString());
-        AccountType type = meta.type() != null ? meta.type() : inferTypeFromPath(sortedPdf);
+        AccountType sortedType = inferTypeFromPath(sortedPdf);
+        AccountType type = sortedType != null ? sortedType : meta.type();
         if (type == null) type = AccountType.GIRO;
+        if (sortedType != null && meta.type() != null && sortedType != meta.type()) {
+            statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "WARN",
+                    "Kontotyp aus Sorted-Pfad (" + sortedType.label() + ") weicht von erneuter Texterkennung ("
+                            + meta.type().label() + ") ab; der bestätigte Sortiertyp wird verwendet.",
+                    rel(sortedPdf)));
+        }
 
         if (type == AccountType.DEPOT) {
             Path best = outDir.resolve(baseName + "_bestaende.csv");
@@ -728,20 +768,13 @@ public class PipelineService {
                 "buchungsdatum","wertstellungsdatum","buchungsart","beschreibung","gegenkonto_iban","gegenkonto_name","betrag","betrag_richtung","saldo_nach_buchung","referenz"};
         StringWriter sw = new StringWriter();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
-            int i = 0;
+            Map<String, Integer> occurrences = new HashMap<>();
             for (Map<String, String> r : rows) {
-                i++;
-                String raw = r.getOrDefault("raw", flatten(r));
-                String id = HashUtil.sha256(source.getFileName() + "|" + i + "|" + raw);
+                String raw = nvl(r.get("raw"), "");
+                if (raw.isBlank()) raw = fallbackBookingRaw(r);
+                String id = stableDatasetId(source, "buchung", raw, occurrences);
                 p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), nvl(r.get("waehrung"), "EUR"), nvl(r.get("seite"), ""), nvl(r.get("hinweis"), ""), raw,
                         fmtDateOrEmpty(r.get("buchungsdatum")), fmtDateOrEmpty(r.get("wertstellung")), nvl(r.get("buchungsart"), ""), nvl(r.get("beschreibung"), ""), nvl(r.get("gegenkonto_iban"), ""), nvl(r.get("gegenkonto_name"), ""), fmtAmountOrEmpty(r.get("betrag")), nvl(r.get("richtung"), ""), fmtAmountOrEmpty(r.get("saldo")), nvl(r.get("referenz"), ""));
-            }
-            if (rows.isEmpty()) {
-                // no rows extracted: keep a trace row
-                String raw = "KEINE_BUCHUNGEN_ERKANNT";
-                String id = HashUtil.sha256(source.getFileName() + "|0|" + raw);
-                p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), "EUR", "", "Keine Buchungszeilen erkannt", raw,
-                        "", "", "", "", "", "", "", "", "", "");
             }
         }
         return sw.toString();
@@ -752,11 +785,11 @@ public class PipelineService {
                 "valuta_datum","isin","wertpapiername","stueckzahl","kurs","kursdatum","marktwert"};
         StringWriter sw = new StringWriter();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
-            int i = 0;
+            Map<String, Integer> occurrences = new HashMap<>();
             for (Map<String, String> r : rows) {
-                i++;
-                String raw = r.getOrDefault("raw", flatten(r));
-                String id = HashUtil.sha256(source.getFileName() + "|bestand|" + i + "|" + raw);
+                String raw = nvl(r.get("raw"), "");
+                if (raw.isBlank()) raw = flatten(r);
+                String id = stableDatasetId(source, "bestand", raw, occurrences);
                 p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), nvl(r.get("waehrung"), "EUR"), nvl(r.get("seite"), ""), "", raw,
                         fmtDateOrEmpty(nvl(r.get("valuta_datum"), fmtDate(meta.statementDate()))), nvl(r.get("isin"), ""), nvl(r.get("wertpapiername"), ""), fmtAmountOrEmpty(r.get("stueckzahl")), fmtAmountOrEmpty(r.get("kurs")), fmtDateOrEmpty(r.get("kursdatum")), fmtAmountOrEmpty(r.get("marktwert")));
             }
@@ -769,16 +802,60 @@ public class PipelineService {
                 "valuta_datum","umsatzart","isin","wertpapiername","stueckzahl","kurs","umsatzbetrag","gebuehren","steuern","referenz"};
         StringWriter sw = new StringWriter();
         try (CSVPrinter p = new CSVPrinter(sw, CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader(header).build())) {
-            int i = 0;
+            Map<String, Integer> occurrences = new HashMap<>();
             for (Map<String, String> r : rows) {
-                i++;
-                String raw = r.getOrDefault("raw", flatten(r));
-                String id = HashUtil.sha256(source.getFileName() + "|umsatz|" + i + "|" + raw);
+                String raw = nvl(r.get("raw"), "");
+                if (raw.isBlank()) raw = flatten(r);
+                String id = stableDatasetId(source, "umsatz", raw, occurrences);
                 p.printRecord(id, SCHEMA_VERSION, source.getFileName().toString(), n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), nvl(r.get("waehrung"), "EUR"), nvl(r.get("seite"), ""), "", raw,
                         fmtDateOrEmpty(r.get("valuta_datum")), nvl(r.get("umsatzart"), ""), nvl(r.get("isin"), ""), nvl(r.get("wertpapiername"), ""), fmtAmountOrEmpty(r.get("stueckzahl")), fmtAmountOrEmpty(r.get("kurs")), fmtAmountOrEmpty(r.get("umsatzbetrag")), fmtAmountOrEmpty(r.get("gebuehren")), fmtAmountOrEmpty(r.get("steuern")), nvl(r.get("referenz"), ""));
             }
         }
         return sw.toString();
+    }
+
+    private String stableDatasetId(Path source, String kind, String raw, Map<String, Integer> occurrences) {
+        String row = raw == null ? "" : raw;
+        int occurrence = occurrences.merge(row, 1, Integer::sum);
+        Path sorted = workspace.sortedDir().toAbsolutePath().normalize();
+        Path normalizedSource = source.toAbsolutePath().normalize();
+        String sourceKey = normalizedSource.startsWith(sorted)
+                ? sorted.relativize(normalizedSource).toString().replace('\\', '/')
+                : source.getFileName().toString();
+        return HashUtil.sha256(sourceKey + "|" + kind + "|" + row + "|" + occurrence);
+    }
+
+    private String fallbackBookingRaw(Map<String, String> row) {
+        return fallbackIdentity(
+                nvl(row.get("waehrung"), "EUR"), nvl(row.get("seite"), ""), nvl(row.get("hinweis"), ""),
+                fmtDateOrEmpty(row.get("buchungsdatum")), fmtDateOrEmpty(row.get("wertstellung")),
+                nvl(row.get("buchungsart"), ""), nvl(row.get("beschreibung"), ""),
+                nvl(row.get("gegenkonto_iban"), ""), nvl(row.get("gegenkonto_name"), ""),
+                fmtAmountOrEmpty(row.get("betrag")), nvl(row.get("richtung"), ""),
+                fmtAmountOrEmpty(row.get("saldo")), nvl(row.get("referenz"), ""));
+    }
+
+    private String fallbackBookingRaw(org.apache.commons.csv.CSVRecord row) {
+        return fallbackIdentity(
+                csvValue(row, "waehrung"), csvValue(row, "quellseite"), csvValue(row, "extraktionshinweis"),
+                csvValue(row, "buchungsdatum"), csvValue(row, "wertstellungsdatum"),
+                csvValue(row, "buchungsart"), csvValue(row, "beschreibung"),
+                csvValue(row, "gegenkonto_iban"), csvValue(row, "gegenkonto_name"),
+                csvValue(row, "betrag"), csvValue(row, "betrag_richtung"),
+                csvValue(row, "saldo_nach_buchung"), csvValue(row, "referenz"));
+    }
+
+    private String fallbackIdentity(String... values) {
+        StringBuilder identity = new StringBuilder();
+        for (String value : values) {
+            String part = value == null ? "" : value;
+            identity.append(part.length()).append(':').append(part);
+        }
+        return identity.toString();
+    }
+
+    private String csvValue(org.apache.commons.csv.CSVRecord row, String header) {
+        return row.isMapped(header) ? row.get(header) : "";
     }
 
     private List<Map<String, String>> parseBookings(String text) {
@@ -1158,11 +1235,12 @@ public class PipelineService {
     }
 
     private AccountType inferTypeFromPath(Path p) {
-        for (Path part : p) {
-            AccountType t = AccountType.fromLabel(part.toString());
-            if (t != null) return t;
-        }
-        return null;
+        Path sortedDir = workspace.sortedDir().toAbsolutePath().normalize();
+        Path source = p.toAbsolutePath().normalize();
+        if (!source.startsWith(sortedDir)) return null;
+        Path relative = sortedDir.relativize(source);
+        // Sorted/<Bank>/<Typ>/<IBAN>_<Kontoinhaber>/<Datei>; ancestor names and filenames are not type evidence.
+        return relative.getNameCount() >= 2 ? AccountType.fromLabel(relative.getName(1).toString()) : null;
     }
 
     private String extension(String name) {

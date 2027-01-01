@@ -277,3 +277,4 @@ Hinweis: `saldo_nach_buchung` ist die Saldenbasis für Gesamtvermögen, Vermöge
 - B5: Export eines lokalen Jahresreports (PDF/HTML lokal generiert) ohne externe Tools/Services.
 - B6: Definierte Migrationsstrategie bei Schema-Version-Erhöhung (`schema_version`).
 - B7: Präzisere Festgeld-Modellierung (Laufzeit, Zinsbindung, Fälligkeit) falls in Auszügen vorhanden.
+- B8: Extraktionsqualität pro Datei mit Zahlen für erkannte und verworfene Datensätze ergänzen. Eine prozentuale Abdeckung nur ausweisen, wenn das Quelldokument eine belastbare erwartete Gesamtzahl liefert; andernfalls wäre ein Coverage-Prozent ohne unabhängigen Nenner irreführend.

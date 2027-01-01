@@ -78,6 +78,9 @@ class AnalysisBalancesTest {
         assertEquals(10056.30, tgForecast.lastSaldo(), 0.01);
         assertTrue(tgForecast.ratePa() > 0);
         assertTrue(tgForecast.forecast12Months() > 0);
+        var depotForecast = forecasts.stream().filter(f -> "Depot".equals(f.type())).findFirst().orElseThrow();
+        assertTrue(depotForecast.ratePa() > 0, "Depot-Prognose muss lokale Dividenden berücksichtigen");
+        assertTrue(depotForecast.forecast12Months() > 0);
 
         // REQ-AN-001: Depot-Umsaetze sind zeitraumgefiltert auswertbar
         assertEquals(2, analysis.readInterpretedDepotUmsatz(null, null).size());
@@ -114,6 +117,36 @@ class AnalysisBalancesTest {
         assertTrue(row.rateNote().contains("Zinswechsel"));
         assertEquals(2.28, row.ratePa(), 0.05, "Effektiver Zinssatz aus Buchungen bleibt sichtbar");
         }
+    }
+
+    @Test
+    void depotForecastNetsFeesAndTaxesAndIncludesTransactionOnlyAccounts() throws Exception {
+        AppProperties props = new AppProperties();
+        props.setWorkdir(tempDir.toString());
+        WorkspaceService workspace = new WorkspaceService(props);
+        workspace.init();
+        Files.createDirectories(workspace.interpretedDir());
+
+        Files.writeString(workspace.interpretedDir().resolve("depot_bestaende.csv"),
+                "kontotyp;iban;bank;kontoinhaber;marktwert\n"
+                        + "Depot;DE00111122223333444455;Demo Bank;Max Mustermann;1000.00\n");
+        Files.writeString(workspace.interpretedDir().resolve("depot_umsaetze.csv"),
+                "kontotyp;iban;bank;kontoinhaber;buchungsdatum;umsatzbetrag;betrag_abs;"
+                        + "betrag_vorzeichen;gebuehren;steuern;buchungstyp\n"
+                        + "Depot;DE00111122223333444455;Demo Bank;Max Mustermann;2026-01-15;"
+                        + "100.00;100.00;+;10.00;5.00;Dividende\n"
+                        + "Depot;DE00999988887777666655;Demo Bank;Erika Musterfrau;2026-01-15;"
+                        + "25.00;25.00;+;0.00;0.00;Dividende\n");
+
+        AnalysisService analysis = new AnalysisService(workspace, new OverridesService(workspace));
+        var forecasts = analysis.accountForecasts();
+        var dividendForecast = forecasts.stream()
+                .filter(f -> "DE00111122223333444455".equals(f.iban())).findFirst().orElseThrow();
+        assertEquals(85.00, dividendForecast.interest(), 0.01,
+                "Depot-Prognose muss Gebühren und Steuern von der Dividende abziehen");
+        assertEquals(8.50, dividendForecast.ratePa(), 0.01);
+        assertTrue(forecasts.stream().anyMatch(f -> "DE00999988887777666655".equals(f.iban())),
+                "Depot-Umsatzkonten müssen auch ohne zugehörige Position in der Prognose erscheinen");
     }
 
     private Path findCsv(Path dir, String excludeSuffix) throws Exception {

@@ -42,7 +42,7 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-CONF-002 | LocalOnlyConfigTest#serverAndOllamaAreBoundToLocalhostOnly |
 | REQ-DATA-010 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-DATA-011 | CategoryServiceTest#newCategoryIsPersistedWithSanitizedReason, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-DATA-012 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
+| REQ-DATA-012 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#bookingIdsRemainStableWhenAnEarlierRowIsInserted, WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
 | REQ-DATA-013 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-GOAL-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, WebUiIntegrationTest#demoSeedAndRunProcessesEndToEnd |
 | REQ-LLM-001 | OllamaServiceLocalOnlyTest#onlyLocalEndpointsAreAllowed, OllamaServiceLocalOnlyTest#externalEndpointIsBlockedWithoutNetworkCall |
@@ -96,12 +96,12 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST2-010 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST2-011 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST2-012 | MappingPipelineIntegrationTest#clarificationRetry_usesOllamaAgainAndSortsAfterFailure |
-| REQ-ST3-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST3-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#sortedGiroTypeControlsConversionWhenPdfMetadataClaimsDepot |
 | REQ-ST3-002 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-003 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-ST3-004 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST3-004 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#emptyBookingExtractionWritesHeaderOnlyCsv |
 | REQ-ST3-005 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-ST3-006 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST3-006 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#sortedGiroTypeControlsConversionWhenPdfMetadataClaimsDepot |
 | REQ-ST3-007 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST4-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST4-002 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
@@ -113,7 +113,7 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST4-008 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ST4-010 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, AnalysisBalancesTest#manualRateChangesAreShownSegmentedAndRetroactively |
 | REQ-ST4-011 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
-| REQ-ST4-012 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
+| REQ-ST4-012 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, AnalysisBalancesTest#depotForecastNetsFeesAndTaxesAndIncludesTransactionOnlyAccounts |
 | REQ-ST4-013 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus, AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-TEST-001 | LocalOnlyConfigTest#logsAndTestFixturesContainNoRealFinancialData |
 | REQ-TEST-002 | LocalOnlyConfigTest#logsAndTestFixturesContainNoRealFinancialData |

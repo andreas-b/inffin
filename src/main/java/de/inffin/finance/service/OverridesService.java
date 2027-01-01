@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalDouble;
 
 @Service
@@ -119,6 +120,56 @@ public class OverridesService {
         else b.remove("gegenpartei_normalisiert");
         b.put("quelle", "manuell");
         FileUtil.writeAtomically(workspace.overridesFile(), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root));
+    }
+
+    public synchronized void remapBookingOverrides(Map<String, List<String>> idRemapping) throws java.io.IOException {
+        if (idRemapping == null || idRemapping.isEmpty()) return;
+        try {
+            ObjectNode root = readRootMutable();
+            JsonNode bookingsNode = root.path("bookings");
+            if (!(bookingsNode instanceof ObjectNode bookings)) return;
+            boolean changed = false;
+            for (var entry : idRemapping.entrySet()) {
+                JsonNode oldValue = bookings.get(entry.getKey());
+                if (!(oldValue instanceof ObjectNode oldOverride)
+                        || entry.getValue() == null || entry.getValue().isEmpty()) continue;
+                boolean canRemoveOldId = true;
+                for (String newId : entry.getValue()) {
+                    if (entry.getKey().equals(newId)) {
+                        canRemoveOldId = false;
+                        continue;
+                    }
+                    JsonNode current = bookings.get(newId);
+                    if (!(current instanceof ObjectNode currentOverride)) {
+                        bookings.set(newId, oldOverride.deepCopy());
+                        changed = true;
+                        continue;
+                    }
+                    var fields = oldOverride.fields();
+                    while (fields.hasNext()) {
+                        var field = fields.next();
+                        JsonNode currentField = currentOverride.get(field.getKey());
+                        if (currentField == null) {
+                            currentOverride.set(field.getKey(), field.getValue().deepCopy());
+                            changed = true;
+                        } else if (!currentField.equals(field.getValue())) {
+                            canRemoveOldId = false;
+                        }
+                    }
+                }
+                if (canRemoveOldId) {
+                    bookings.remove(entry.getKey());
+                    changed = true;
+                }
+            }
+            if (changed) {
+                FileUtil.writeAtomically(workspace.overridesFile(),
+                        mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root));
+            }
+        } catch (Exception e) {
+            if (e instanceof java.io.IOException io) throw io;
+            throw new java.io.IOException("Buchungs-Overrides konnten nicht migriert werden", e);
+        }
     }
 
     public synchronized void deleteRateEntry(String iban, String from, String to, String ratePa) throws Exception {

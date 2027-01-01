@@ -229,6 +229,7 @@ public class DashboardController {
     @PostMapping("/rebuild")
     public String rebuild(RedirectAttributes ra) {
         try {
+            pipelineService.prepareForRebuild();
             deleteRecursive(workspace.convertedDir());
             deleteRecursive(workspace.interpretedDir());
             Files.createDirectories(workspace.convertedDir());
