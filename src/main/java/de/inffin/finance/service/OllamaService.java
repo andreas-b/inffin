@@ -145,7 +145,7 @@ public class OllamaService {
             if (!BASELINE_CATEGORIES.contains(kat)) conf = Math.min(conf, 0.5);
             return new ClassificationResult(kat, unter, btyp, cp, conf, "llm", model, reason, null);
         } catch (Exception e) {
-            return ClassificationResult.fallback("Ollama-Fehler: " + e.getClass().getSimpleName());
+            return ClassificationResult.fallback("Ollama-Fehler: " + safeErr(e));
         }
     }
 
@@ -202,7 +202,7 @@ public class OllamaService {
                     "auszugserstellungsdatum muss ISO-Format YYYY-MM-DD haben (Erstellungsdatum des Auszugs, nicht Buchungsdatum). " +
                     "Wenn unsicher: leeres Feld setzen und konfidenz niedrig. " +
                     "Dateiname: " + safe(fileName) + "\nDokumenttext:\n" + truncate(pdfText, 6000);
-            String responseText = generateJson(endpoint, model, prompt, 45);
+            String responseText = generateJson(endpoint, model, prompt, ollamaTimeoutSeconds());
             JsonNode json = mapper.readTree(responseText);
             if (!json.isObject()) return MetadataExtraction.fail("Ungueltige LLM-Antwort (kein JSON-Objekt)");
             String bank = text(json, "bank", "");
@@ -221,7 +221,7 @@ public class OllamaService {
             if (!iban.matches("[A-Z]{2}[0-9A-Z]{10,32}")) return new MetadataExtraction(bank, type, iban, holder, date, conf, reason, "Ungueltige IBAN aus Ollama");
             return new MetadataExtraction(bank, type, iban, holder, date, conf, reason, null);
         } catch (Exception e) {
-            return MetadataExtraction.fail("Ollama-Extraktion fehlgeschlagen: " + e.getClass().getSimpleName());
+            return MetadataExtraction.fail("Ollama-Extraktion fehlgeschlagen: " + safeErr(e));
         }
     }
 
@@ -244,7 +244,7 @@ public class OllamaService {
                     "Kandidat: bank=" + safe(bank) + ", kontotyp=" + safe(type) + ", iban=" + safe(iban)
                     + ", kontoinhaber=" + safe(accountHolder) + ", auszugserstellungsdatum=" + safe(statementDate)
                     + ", dateiname=" + safe(fileName) + "\nDokumenttext:\n" + truncate(pdfText, 6000);
-            String responseText = generateJson(endpoint, model, prompt, 45);
+            String responseText = generateJson(endpoint, model, prompt, ollamaTimeoutSeconds());
             JsonNode json = mapper.readTree(responseText);
             if (!json.isObject()) return MetadataValidation.fail("Ungueltige LLM-Antwort (kein JSON-Objekt)");
             boolean valid = json.path("valid").asBoolean(false);
@@ -259,17 +259,29 @@ public class OllamaService {
             boolean allOk = valid && dateOk && ibanOk && bankOk && typeOk && holderOk;
             return new MetadataValidation(allOk, true, conf, reason, corrected.isBlank() ? null : corrected, null);
         } catch (Exception e) {
-            return MetadataValidation.fail("Ollama-Validierung fehlgeschlagen: " + e.getClass().getSimpleName());
+            return MetadataValidation.fail("Ollama-Validierung fehlgeschlagen: " + safeErr(e));
         }
     }
 
     private String generateJson(String endpoint, String model, String prompt, int timeoutSeconds) throws Exception {
+        return generateJson(endpoint, model, prompt, timeoutSeconds, null);
+    }
+
+    private String generateJson(String endpoint, String model, String prompt, int timeoutSeconds, JsonNode formatSchema) throws Exception {
+        return generateJson(endpoint, model, prompt, timeoutSeconds, formatSchema, -1);
+    }
+
+    private String generateJson(String endpoint, String model, String prompt, int timeoutSeconds, JsonNode formatSchema, int numPredictOverride) throws Exception {
         ObjectNode body = mapper.createObjectNode();
         body.put("model", model);
         body.put("stream", false);
         body.put("prompt", prompt);
-        body.put("format", "json");
-        applyCommonOptions(body);
+        if (formatSchema != null && !formatSchema.isMissingNode() && !formatSchema.isNull()) {
+            body.set("format", formatSchema);
+        } else {
+            body.put("format", "json");
+        }
+        applyCommonOptions(body, numPredictOverride);
         long started = System.nanoTime();
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint.replaceAll("/$", "") + "/api/generate"))
@@ -280,8 +292,9 @@ public class OllamaService {
         HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
         long ms = (System.nanoTime() - started) / 1_000_000;
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-            log.warn("Ollama generate fehlgeschlagen: http={} dauerMs={}", resp.statusCode(), ms);
-            throw new IllegalStateException("HTTP " + resp.statusCode());
+            String detail = extractOllamaErrorDetail(resp.body());
+            log.warn("Ollama generate fehlgeschlagen: http={} dauerMs={} detail={}", resp.statusCode(), ms, detail);
+            throw new IllegalStateException("HTTP " + resp.statusCode() + (detail.isBlank() ? "" : ": " + detail));
         }
         JsonNode root = mapper.readTree(resp.body());
         log.info("Ollama generate ok: dauerMs={} loadMs={} evalMs={} model={}",
@@ -292,15 +305,41 @@ public class OllamaService {
         return root.path("response").asText("");
     }
 
-    private void applyCommonOptions(ObjectNode body) {
+    private void applyCommonOptions(ObjectNode body) { applyCommonOptions(body, -1); }
+
+    private void applyCommonOptions(ObjectNode body, int numPredictOverride) {
         String keepAlive = props.getOllamaKeepAlive();
         if (keepAlive != null && !keepAlive.isBlank()) {
             body.put("keep_alive", keepAlive.trim());
         }
         ObjectNode options = body.putObject("options");
         options.put("temperature", props.getOllamaTemperature());
-        int numPredict = props.getOllamaNumPredict();
+        int numPredict = numPredictOverride > 0 ? numPredictOverride : props.getOllamaNumPredict();
         if (numPredict > 0) options.put("num_predict", numPredict);
+    }
+
+    private int ollamaTimeoutSeconds() {
+        return Math.max(10, props.getOllamaTimeoutSeconds());
+    }
+
+    private String extractOllamaErrorDetail(String body) {
+        if (body == null || body.isBlank()) return "";
+        try {
+            JsonNode root = mapper.readTree(body);
+            String err = text(root, "error", "");
+            if (!err.isBlank()) return truncate(err, 240);
+        } catch (Exception ignored) {
+            // kein JSON-Fehlerkörper
+        }
+        String compact = body.replaceAll("\\s+", " ").trim();
+        return truncate(compact, 120);
+    }
+
+    private String safeErr(Exception e) {
+        if (e == null) return "Unbekannter Fehler";
+        String msg = e.getMessage();
+        if (msg == null || msg.isBlank()) return e.getClass().getSimpleName();
+        return e.getClass().getSimpleName() + ": " + truncate(msg.replaceAll("\\s+", " ").trim(), 300);
     }
 
     private String truncate(String s, int max) {
@@ -368,6 +407,306 @@ public class OllamaService {
             return root.path("message").path("content").asText("(keine Antwort)");
         } catch (Exception e) {
             return "Ollama nicht erreichbar oder Fehler: " + e.getClass().getSimpleName() + " - " + (e.getMessage() == null ? "" : e.getMessage());
+        }
+    }
+
+    public record ConversionExtraction(java.util.List<java.util.Map<String, String>> rows, java.util.List<java.util.Map<String, String>> rows2,
+                                        double confidence, String reason, String error) {
+        public boolean ok() { return error == null; }
+        public static ConversionExtraction fail(String err) { return new ConversionExtraction(java.util.List.of(), java.util.List.of(), 0.0, "", err); }
+    }
+
+    public ConversionExtraction extractBookingsFromDocument(String pdfText, String fileName, String bank, String type, String iban, String accountHolder, String statementDate) {
+        return extractBookingsFromDocument(pdfText, fileName, bank, type, iban, accountHolder, statementDate, "");
+    }
+
+    public ConversionExtraction extractBookingsFromDocument(String pdfText, String fileName, String bank, String type, String iban, String accountHolder, String statementDate, String conversionHints) {
+        String endpoint = props.getOllamaEndpoint();
+        String model = props.getOllamaModel();
+        if (endpoint == null || endpoint.isBlank()) return ConversionExtraction.fail("Ollama nicht konfiguriert (lokaler Endpoint fehlt)");
+        if (model == null || model.isBlank()) return ConversionExtraction.fail("Kein Ollama-Modell konfiguriert");
+        if (!isLocalEndpoint(endpoint)) return ConversionExtraction.fail(blockedEndpointMessage(endpoint));
+        try {
+            String relevant = extractRelevantText(pdfText, 12000);
+            String prompt = "Extrahiere Buchungen aus einem lokalen Kontoauszug. "
+                    + "Antworte NUR als JSON passend zum Schema. "
+                    + "Schema-Felder je Buchung (Strings, leer wenn unbekannt): "
+                    + "buchungsdatum (YYYY-MM-DD), wertstellungsdatum (YYYY-MM-DD), buchungsart, beschreibung, gegenkonto_iban, gegenkonto_name, betrag (dezimal mit Punkt), betrag_richtung (Soll/Haben oder leer), saldo_nach_buchung (dezimal mit Punkt oder leer), waehrung (z.B. EUR), referenz, raw (Originalzeile kurz). "
+                    + "Keine Summenzeilen/Metadaten als Buchung. Keine erfundenen Werte. "
+                    + "Wenn keine Buchungen erkennbar sind: buchungen=[] und begruendung setzen. "
+                    + "Kontext: bank=" + safe(bank) + ", kontotyp=" + safe(type) + ", iban=" + safe(iban) + ", kontoinhaber=" + safe(accountHolder)
+                    + ", auszugserstellungsdatum=" + safe(statementDate) + ", dateiname=" + safe(fileName)
+                    + (conversionHints == null || conversionHints.isBlank() ? "" : "\nBekannte Strukturmarker: " + safe(conversionHints))
+                    + "\nDokumenttext (relevante Auszüge):\n" + relevant;
+            String responseText = generateJson(endpoint, model, prompt, ollamaTimeoutSeconds(), bookingSchema(), props.getOllamaNumPredictExtraction());
+            JsonNode json = mapper.readTree(responseText);
+            java.util.List<java.util.Map<String, String>> rows = parseRowArray(json.path("buchungen"));
+            if (rows.isEmpty()) rows = parseRowArray(json.path("buchung"));
+            if (rows.isEmpty()) rows = parseRowArray(json.path("rows"));
+            if (rows.isEmpty()) rows = parseRowArray(json.path("transactions"));
+            double conf = json.path("konfidenz").isNumber() ? Math.max(0.0, Math.min(1.0, json.path("konfidenz").asDouble())) : 0.0;
+            String reason = text(json, "begruendung", "");
+            if (rows.isEmpty()) {
+                // Repair-Pass einmal versuchen
+                try {
+                    String repaired = repairJson(endpoint, model, responseText, "leere buchungen / evtl. Schemafehler", bookingSchema(), ollamaTimeoutSeconds());
+                    JsonNode json2 = mapper.readTree(repaired);
+                    rows = parseRowArray(json2.path("buchungen"));
+                    if (rows.isEmpty()) rows = parseRowArray(json2.path("rows"));
+                    conf = json2.path("konfidenz").isNumber() ? Math.max(0.0, Math.min(1.0, json2.path("konfidenz").asDouble())) : conf;
+                    String reason2 = text(json2, "begruendung", "");
+                    if (!reason2.isBlank()) reason = reason2;
+                    responseText = repaired;
+                } catch (Exception ignored) {}
+            }
+            if (rows.isEmpty()) return new ConversionExtraction(rows, java.util.List.of(), conf, reason, "Ollama-Konvertierung lieferte keine Buchungen" + (reason.isBlank() ? "" : " (" + reason + ")"));
+            for (java.util.Map<String, String> r : rows) normalizeConversionRowDates(r);
+            rows = validateAndCleanBookingRows(rows, pdfText);
+            if (rows.isEmpty()) return new ConversionExtraction(rows, java.util.List.of(), conf, reason, "Ollama-Konvertierung lieferte keine validen Buchungen" + (reason.isBlank() ? "" : " (" + reason + ")"));
+            return new ConversionExtraction(rows, java.util.List.of(), conf, reason, null);
+        } catch (Exception e) {
+            return ConversionExtraction.fail("Ollama-Konvertierung fehlgeschlagen: " + safeErr(e));
+        }
+    }
+
+    public ConversionExtraction extractDepotFromDocument(String pdfText, String fileName, String bank, String type, String iban, String accountHolder, String statementDate) {
+        return extractDepotFromDocument(pdfText, fileName, bank, type, iban, accountHolder, statementDate, "");
+    }
+
+    public ConversionExtraction extractDepotFromDocument(String pdfText, String fileName, String bank, String type, String iban, String accountHolder, String statementDate, String conversionHints) {
+        String endpoint = props.getOllamaEndpoint();
+        String model = props.getOllamaModel();
+        if (endpoint == null || endpoint.isBlank()) return ConversionExtraction.fail("Ollama nicht konfiguriert (lokaler Endpoint fehlt)");
+        if (model == null || model.isBlank()) return ConversionExtraction.fail("Kein Ollama-Modell konfiguriert");
+        if (!isLocalEndpoint(endpoint)) return ConversionExtraction.fail(blockedEndpointMessage(endpoint));
+        try {
+            String relevant = extractRelevantText(pdfText, 14000);
+            String prompt = "Extrahiere Depotdaten aus einem lokalen Depot-/Kontoauszug. "
+                    + "Antworte NUR als JSON passend zum Schema. "
+                    + "bestaende: valuta_datum (YYYY-MM-DD), isin, wertpapiername, stueckzahl (dezimal Punkt), kurs (dezimal Punkt), kursdatum (YYYY-MM-DD), marktwert (dezimal Punkt), waehrung, raw. "
+                    + "umsaetze: valuta_datum (YYYY-MM-DD), umsatzart, isin, wertpapiername, stueckzahl, kurs, umsatzbetrag (dezimal Punkt), gebuehren, steuern, waehrung, referenz, raw. "
+                    + "Keine Summenzeilen. Keine erfundenen Werte. Leere Arrays wenn nicht vorhanden. "
+                    + "Kontext: bank=" + safe(bank) + ", kontotyp=" + safe(type) + ", iban=" + safe(iban) + ", kontoinhaber=" + safe(accountHolder)
+                    + ", auszugserstellungsdatum=" + safe(statementDate) + ", dateiname=" + safe(fileName)
+                    + (conversionHints == null || conversionHints.isBlank() ? "" : "\nBekannte Strukturmarker: " + safe(conversionHints))
+                    + "\nDokumenttext (relevante Auszüge):\n" + relevant;
+            String responseText = generateJson(endpoint, model, prompt, ollamaTimeoutSeconds(), depotSchema(), props.getOllamaNumPredictExtraction());
+            JsonNode json = mapper.readTree(responseText);
+            java.util.List<java.util.Map<String, String>> best = parseRowArray(json.path("bestaende"));
+            if (best.isEmpty()) best = parseRowArray(json.path("bestand"));
+            if (best.isEmpty()) best = parseRowArray(json.path("positions"));
+            java.util.List<java.util.Map<String, String>> ums = parseRowArray(json.path("umsaetze"));
+            if (ums.isEmpty()) ums = parseRowArray(json.path("umsatz"));
+            if (ums.isEmpty()) ums = parseRowArray(json.path("transactions"));
+            double conf = json.path("konfidenz").isNumber() ? Math.max(0.0, Math.min(1.0, json.path("konfidenz").asDouble())) : 0.0;
+            String reason = text(json, "begruendung", "");
+            if (best.isEmpty() && ums.isEmpty()) {
+                try {
+                    String repaired = repairJson(endpoint, model, responseText, "leere depotdaten / evtl. Schemafehler", depotSchema(), ollamaTimeoutSeconds());
+                    JsonNode json2 = mapper.readTree(repaired);
+                    best = parseRowArray(json2.path("bestaende"));
+                    if (best.isEmpty()) best = parseRowArray(json2.path("positions"));
+                    ums = parseRowArray(json2.path("umsaetze"));
+                    if (ums.isEmpty()) ums = parseRowArray(json2.path("transactions"));
+                    conf = json2.path("konfidenz").isNumber() ? Math.max(0.0, Math.min(1.0, json2.path("konfidenz").asDouble())) : conf;
+                    String reason2 = text(json2, "begruendung", "");
+                    if (!reason2.isBlank()) reason = reason2;
+                } catch (Exception ignored) {}
+            }
+            for (java.util.Map<String, String> r : best) normalizeConversionRowDates(r);
+            for (java.util.Map<String, String> r : ums) normalizeConversionRowDates(r);
+            best = validateAndCleanDepotRows(best, true, pdfText);
+            ums = validateAndCleanDepotRows(ums, false, pdfText);
+            if (best.isEmpty() && ums.isEmpty()) return new ConversionExtraction(best, ums, conf, reason, "Ollama-Konvertierung lieferte keine Depotdaten" + (reason.isBlank() ? "" : " (" + reason + ")"));
+            return new ConversionExtraction(best, ums, conf, reason, null);
+        } catch (Exception e) {
+            return ConversionExtraction.fail("Ollama-Konvertierung fehlgeschlagen: " + safeErr(e));
+        }
+    }
+
+    private String extractRelevantText(String pdfText, int maxChars) {
+        if (pdfText == null) return "";
+        String[] lines = pdfText.split("\\R");
+        java.util.List<Integer> keep = new java.util.ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String l = lines[i].toLowerCase(Locale.ROOT);
+            boolean interesting = l.contains("buchung") || l.contains("umsatz") || l.contains("bestand") || l.contains("valuta")
+                    || l.contains("betrag") || l.contains("saldo") || l.contains("iban") || l.contains("konto")
+                    || l.contains("isin") || l.contains("stueck") || l.contains("stück") || l.contains("kurs")
+                    || l.contains("divid") || l.contains("kauf") || l.contains("verkauf") || l.contains("zins")
+                    || l.contains("depot") || l.contains("wertpapier") || l.contains("datum") || l.contains("verwendungszweck")
+                    || l.matches(".*\\d{2}\\.\\d{2}\\.\\d{4}.*") || l.matches(".*\\d{4}-\\d{2}-\\d{2}.*")
+                    || l.contains("---");
+            if (interesting) {
+                int from = Math.max(0, i - 2);
+                int to = Math.min(lines.length - 1, i + 2);
+                for (int j = from; j <= to; j++) keepAdd(keep, j);
+            }
+        }
+        // always include head
+        for (int i = 0; i < Math.min(lines.length, 40); i++) keepAdd(keep, i);
+        if (keep.isEmpty()) return truncate(pdfText, maxChars);
+        StringBuilder sb = new StringBuilder();
+        int last = -2;
+        for (int idx : keep) {
+            if (idx != last + 1 && sb.length() > 0) sb.append("\n...\n");
+            String line = lines[idx].trim();
+            if (!line.isEmpty()) {
+                if (sb.length() + line.length() + 2 > maxChars) break;
+                sb.append(line).append("\n");
+            }
+            last = idx;
+        }
+        String out = sb.toString().trim();
+        return out.isBlank() ? truncate(pdfText, maxChars) : out;
+    }
+
+    private void keepAdd(java.util.List<Integer> keep, int idx) {
+        if (keep.isEmpty() || keep.get(keep.size() - 1) != idx) {
+            if (keep.isEmpty() || keep.get(keep.size() - 1) < idx) keep.add(idx);
+        }
+    }
+
+    private JsonNode bookingSchema() {
+        ObjectNode schema = mapper.createObjectNode();
+        schema.put("type", "object");
+        ObjectNode propsNode = schema.putObject("properties");
+        ObjectNode buchungen = propsNode.putObject("buchungen");
+        buchungen.put("type", "array");
+        ObjectNode items = buchungen.putObject("items");
+        items.put("type", "object");
+        ObjectNode ip = items.putObject("properties");
+        for (String k : java.util.List.of("buchungsdatum","wertstellungsdatum","buchungsart","beschreibung","gegenkonto_iban","gegenkonto_name","betrag","betrag_richtung","saldo_nach_buchung","waehrung","referenz","raw")) {
+            ip.putObject(k).put("type", "string");
+        }
+        propsNode.putObject("konfidenz").put("type", "number");
+        propsNode.putObject("begruendung").put("type", "string");
+        return schema;
+    }
+
+    private JsonNode depotSchema() {
+        ObjectNode schema = mapper.createObjectNode();
+        schema.put("type", "object");
+        ObjectNode propsNode = schema.putObject("properties");
+        for (String arrName : java.util.List.of("bestaende","umsaetze")) {
+            ObjectNode arr = propsNode.putObject(arrName);
+            arr.put("type", "array");
+            ObjectNode items = arr.putObject("items");
+            items.put("type", "object");
+            ObjectNode ip = items.putObject("properties");
+            java.util.List<String> keys = arrName.equals("bestaende")
+                    ? java.util.List.of("valuta_datum","isin","wertpapiername","stueckzahl","kurs","kursdatum","marktwert","waehrung","raw")
+                    : java.util.List.of("valuta_datum","umsatzart","isin","wertpapiername","stueckzahl","kurs","umsatzbetrag","gebuehren","steuern","waehrung","referenz","raw");
+            for (String k : keys) ip.putObject(k).put("type", "string");
+        }
+        propsNode.putObject("konfidenz").put("type", "number");
+        propsNode.putObject("begruendung").put("type", "string");
+        return schema;
+    }
+
+    private String repairJson(String endpoint, String model, String badResponse, String error, JsonNode schema, int timeoutSeconds) throws Exception {
+        String prompt = "Korrigiere die folgende JSON-Antwort. Antworte NUR als valides JSON passend zum Schema. "
+                + "Fehler: " + safe(error) + "\nVorherige Antwort:\n" + truncate(badResponse, 6000);
+        return generateJson(endpoint, model, prompt, Math.min(timeoutSeconds, 60), schema, props.getOllamaNumPredictExtraction());
+    }
+
+    private java.util.List<java.util.Map<String, String>> validateAndCleanBookingRows(java.util.List<java.util.Map<String, String>> rows, String sourceText) {
+        java.util.List<java.util.Map<String, String>> out = new java.util.ArrayList<>();
+        String hay = normalizeForEvidence(sourceText);
+        for (java.util.Map<String, String> r : rows) {
+            String desc = safe(r.get("beschreibung"));
+            String raw = safe(r.get("raw"));
+            String amount = safe(r.get("betrag"));
+            String date = safe(r.get("buchungsdatum"));
+            String valuta = safe(r.get("wertstellungsdatum"));
+            boolean hasContent = !desc.isBlank() || !raw.isBlank() || !amount.isBlank();
+            String combined = (desc + " " + raw).toLowerCase(Locale.ROOT);
+            boolean looksLikeSummary = combined.matches(".*(summe|saldo vortrag|neuer saldo|kontostand|gesamt|übertrag|uebertrag).*") && amount.isBlank();
+            if (!hasContent || looksLikeSummary) continue;
+            if (date.isBlank() && !valuta.isBlank()) r.put("buchungsdatum", valuta);
+            // Evidenzprüfung (locker): Datum/Betrag/Teil des Textes muss im Quelltext vorkommen
+            boolean evidence = hay.isEmpty();
+            if (!hay.isEmpty()) {
+                if (!date.isBlank() && hay.contains(date)) evidence = true;
+                String amtToken = amount.replace(",", ".").replace(" ", "");
+                if (!amtToken.isBlank() && hay.contains(amtToken)) evidence = true;
+                evidence = evidence || hasEvidenceToken(hay, desc) || hasEvidenceToken(hay, raw);
+            }
+            if (evidence) {
+                r.put("evidence_ok", "true");
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    private java.util.List<java.util.Map<String, String>> validateAndCleanDepotRows(java.util.List<java.util.Map<String, String>> rows, boolean isPosition, String sourceText) {
+        java.util.List<java.util.Map<String, String>> out = new java.util.ArrayList<>();
+        String hay = normalizeForEvidence(sourceText);
+        for (java.util.Map<String, String> r : rows) {
+            String isin = safe(r.get("isin")).replace(" ", "").toUpperCase(Locale.ROOT);
+            String name = safe(r.get("wertpapiername"));
+            String raw = safe(r.get("raw"));
+            String qty = safe(r.get("stueckzahl"));
+            String amount = safe(r.get("marktwert"));
+            if (amount.isBlank()) amount = safe(r.get("umsatzbetrag"));
+            boolean hasContent = !isin.isBlank() || !name.isBlank() || !raw.isBlank() || !qty.isBlank() || !amount.isBlank();
+            String all = (isin + " " + name + " " + raw).toLowerCase(Locale.ROOT);
+            boolean looksLikeSummary = all.matches(".*(summe|gesamt|depotwert gesamt|kontoauszug).*") && isin.isBlank();
+            if (!hasContent || looksLikeSummary) continue;
+            if (!isin.isBlank()) r.put("isin", isin);
+            boolean evidence = hay.isEmpty();
+            if (!hay.isEmpty()) {
+                if (!isin.isBlank() && hay.contains(isin.toLowerCase(Locale.ROOT))) evidence = true;
+                evidence = evidence || hasEvidenceToken(hay, name) || hasEvidenceToken(hay, raw);
+                String amtToken = amount.replace(",", ".").replace(" ", "");
+                if (!amtToken.isBlank() && hay.contains(amtToken)) evidence = true;
+            }
+            if (evidence) {
+                r.put("evidence_ok", "true");
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    private boolean hasEvidenceToken(String hay, String value) {
+        if (value == null) return false;
+        String v = value.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N} ]+", " ").replaceAll("\\s+", " ").trim();
+        if (v.length() < 5) return false;
+        String[] parts = v.split(" ");
+        int hits = 0;
+        for (String p : parts) {
+            if (p.length() >= 4 && hay.contains(p)) hits++;
+            if (hits >= 2) return true;
+        }
+        // also accept one long token
+        for (String p : parts) if (p.length() >= 8 && hay.contains(p)) return true;
+        return false;
+    }
+
+    private String normalizeForEvidence(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.ROOT).replace("\u00a0", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private java.util.List<java.util.Map<String, String>> parseRowArray(JsonNode node) {
+        java.util.List<java.util.Map<String, String>> out = new java.util.ArrayList<>();
+        if (node == null || !node.isArray()) return out;
+        for (JsonNode item : node) {
+            if (!item.isObject()) continue;
+            java.util.Map<String, String> row = new java.util.LinkedHashMap<>();
+            item.fields().forEachRemaining(e -> row.put(e.getKey(), e.getValue() == null || e.getValue().isNull() ? "" : e.getValue().asText("").trim()));
+            // skip completely empty rows
+            boolean any = row.values().stream().anyMatch(v -> v != null && !v.isBlank());
+            if (any) out.add(row);
+        }
+        return out;
+    }
+
+    private void normalizeConversionRowDates(java.util.Map<String, String> row) {
+        for (String key : java.util.List.of("buchungsdatum", "wertstellungsdatum", "valuta_datum", "kursdatum")) {
+            if (row.containsKey(key)) row.put(key, normalizeIsoDate(row.get(key)));
         }
     }
 

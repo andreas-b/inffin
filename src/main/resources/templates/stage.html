@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Inffin Finance - Stufe</title>
     <link rel="stylesheet" href="/app.css">
+    <style>
+        .status-list { list-style: none; padding-left: 0; margin: 8px 0 0; }
+        .status-list li { padding: 4px 0; border-bottom: 1px solid #eee; }
+        .st-OK { color: #1b7f3a; font-weight: 600; }
+        .st-FEHLER { color: #b00020; font-weight: 600; }
+        .st-KLAERUNG_NOETIG { color: #b26a00; font-weight: 600; }
+        .st-INFO { color: #555; }
+        .st-WARN { color: #8a5a00; font-weight: 600; }
+    </style>
 </head>
 <body>
 <header>
@@ -21,31 +30,27 @@
         <a href="/log">Protokoll</a>
     </nav>
 </header>
-<main>
+<main th:attr="data-stage-name=${stageName}">
+    <h2 th:text="'Stufe: ' + ${stageName}"></h2>
     <div th:if="${message}" class="msg" th:text="${message}"></div>
-    <h2>Stufe: <span th:text="${stageName}"></span></h2>
     <p class="muted">Basis: <code th:text="${base}"></code></p>
 
     <div class="card" th:if="${stageName == 'sorted' and !#lists.isEmpty(clarificationCases)}" style="margin-bottom:16px;">
-        <h3>Klärung nötig (manuell bestätigen / korrigieren)</h3>
-        <p class="small muted">Dateien aus <code>Sorted/_Klaerung_noetig</code>. Erkannte Vorschlagswerte können übernommen oder korrigiert werden. Beim Speichern kann optional ein lokales Mapping-Profil gelernt/aktualisiert werden.</p>
+        <h3>Klärung nötig (manuell bestätigen, lokal lernen)</h3>
+        <p class="small muted">Diese PDFs konnten nicht sicher einsortiert werden. Bitte Metadaten prüfen/bestätigen. Optional wird daraus ein lokales Mapping-Profil gelernt.</p>
         <div th:each="c : ${clarificationCases}" style="padding:10px 0; border-bottom:1px solid #eee;">
-            <div style="margin-bottom:6px;">
-                <strong th:text="${c.fileName}"></strong>
-                <a th:href="@{/view(path=${c.relativePath})}">Ansehen</a>
-                <span class="small muted" th:if="${c.profileId != null}"> | Profil: <code th:text="${c.profileId}"></code> v<span th:text="${c.profileVersion}"></span></span>
-            </div>
-            <div class="small muted" th:text="${c.reason}"></div>
-            <div class="small muted">Konfidenz: <span th:text="${#numbers.formatDecimal(c.confidence,1,2)}"></span></div>
+            <div><strong th:text="${c.fileName}"></strong> <span class="small muted" th:text="${c.relativePath}"></span></div>
+            <div class="small" style="color:#b26a00;" th:text="${c.reason}"></div>
+            <div class="small muted">Erkannt (Confidence <span th:text="${#numbers.formatDecimal(c.confidence,1,2)}"></span>): Profil <span th:text="${c.profileId != null ? c.profileId : 'keins'}"></span>
+                <span th:if="${c.profileVersion != null}">v<span th:text="${c.profileVersion}"></span></span>
+                | Bank=<span th:text="${c.bank}"></span>, Typ=<span th:text="${c.type}"></span>, IBAN=<span th:text="${c.iban}"></span>, Inhaber=<span th:text="${c.accountHolder}"></span>, Datum=<span th:text="${c.statementDate}"></span></div>
             <form method="post" action="/clarification/retry" style="margin-top:8px;" class="retry-form" th:attr="data-file=${c.fileName}">
                 <input type="hidden" name="fileName" th:value="${c.fileName}">
                 <button type="submit" class="secondary retry-btn">Erneut mit Ollama einsortieren</button>
-                <span class="small muted">Erstellt/optimiert Mapping per lokalem Ollama und versucht automatische Einsortierung erneut.</span>
                 <span class="small muted retry-running" style="display:none; margin-left:8px;">Läuft... Status wird aktualisiert.</span>
             </form>
             <div class="retry-status card" th:attr="data-file=${c.fileName}" style="margin-top:8px; padding:8px; background:#fafafa;">
-                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <strong class="small">Live-Status (Ollama/Sortierung)</strong>
+                <div class="small"><strong>Verarbeitungsstatus</strong>
                     <button type="button" class="secondary retry-refresh small" th:attr="data-file=${c.fileName}">Status aktualisieren</button>
                     <span class="small muted retry-state"></span>
                 </div>
@@ -54,37 +59,106 @@
             </div>
             <form method="post" action="/clarification/resolve" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:end;">
                 <input type="hidden" name="fileName" th:value="${c.fileName}">
-                <label>Bank<input type="text" name="bank" th:value="${c.bank}" required></label>
-                <label>Typ
-                    <select name="type">
-                        <option th:selected="${c.type == 'Giro'}">Giro</option>
-                        <option th:selected="${c.type == 'Verrechnungskonto'}">Verrechnungskonto</option>
-                        <option th:selected="${c.type == 'Tagesgeld'}">Tagesgeld</option>
-                        <option th:selected="${c.type == 'Festgeld'}">Festgeld</option>
-                        <option th:selected="${c.type == 'Depot'}">Depot</option>
+                <label class="small">Bank<input type="text" name="bank" th:value="${c.bank}" required></label>
+                <label class="small">Typ
+                    <select name="type" required>
+                        <option th:selected="${c.type=='Giro'}">Giro</option>
+                        <option th:selected="${c.type=='Verrechnungskonto'}">Verrechnungskonto</option>
+                        <option th:selected="${c.type=='Tagesgeld'}">Tagesgeld</option>
+                        <option th:selected="${c.type=='Festgeld'}">Festgeld</option>
+                        <option th:selected="${c.type=='Depot'}">Depot</option>
                     </select>
                 </label>
-                <label>IBAN<input type="text" name="iban" th:value="${c.iban}" required></label>
-                <label>Kontoinhaber<input type="text" name="accountHolder" th:value="${c.accountHolder}" required></label>
-                <label>Datum<input type="date" name="statementDate" th:value="${c.statementDate}" required></label>
-                <label style="min-width:220px;"><input type="checkbox" name="learnMapping" value="true" checked> Als Mapping-Profil lernen/aktualisieren</label>
-                <button type="submit">Bestätigen & nach Sorted übernehmen</button>
+                <label class="small">IBAN<input type="text" name="iban" th:value="${c.iban}" required></label>
+                <label class="small">Kontoinhaber<input type="text" name="accountHolder" th:value="${c.accountHolder}" required></label>
+                <label class="small">Auszugsdatum<input type="date" name="statementDate" th:value="${c.statementDate}" required></label>
+                <label class="small" style="min-width:220px;"><input type="checkbox" name="learnMapping" value="true" checked> Als Mapping-Profil lernen/aktualisieren</label>
+                <label class="small">Lernmodus
+                    <select name="learnMode">
+                        <option value="update" selected>Bestehendes Profil aktualisieren</option>
+                        <option value="variant">Neue Variante anlegen</option>
+                    </select>
+                </label>
+                <button type="submit">Bestätigen & einsortieren</button>
             </form>
         </div>
     </div>
 
-    <div class="card">
-        <table>
-            <thead><tr><th>Datei</th><th>Aktion</th></tr></thead>
-            <tbody>
-            <tr th:each="f : ${files}">
-                <td th:text="${f}"></td>
-                <td><a th:href="@{/view(path=${f})}">Ansehen</a></td>
-            </tr>
-            <tr th:if="${#lists.isEmpty(files)}"><td colspan="2" class="muted">Keine Dateien.</td></tr>
-            </tbody>
-        </table>
+    <div class="card" th:if="${stageName == 'converted' and !#lists.isEmpty(convertedClarificationCases)}" style="margin-bottom:16px;">
+        <h3>Konvertierung: Klärung/Retry nötig</h3>
+        <p class="small muted">Diese Dateien konnten nicht vollständig per Ollama konvertiert werden. Ein Fallback kann vorhanden sein; per Button kann die Ollama-Konvertierung erneut ausgeführt werden.</p>
+        <div th:each="c : ${convertedClarificationCases}" style="padding:10px 0; border-bottom:1px solid #eee;">
+            <div><strong th:text="${c.fileName}"></strong> <span class="small muted" th:text="${c.relativePath}"></span></div>
+            <div class="small" style="color:#b26a00;" th:text="${c.reason}"></div>
+            <form method="post" action="/converted/retry" style="margin-top:8px;">
+                <input type="hidden" name="relativePath" th:value="${c.relativePath}">
+                <button type="submit" class="secondary">Erneut mit Ollama konvertieren</button>
+            </form>
+        </div>
     </div>
+
+    <div class="card" th:if="${stageName == 'converted'}" style="margin-bottom:16px;">
+        <h3>Manuell neu mit Ollama konvertieren</h3>
+        <p class="small muted">Wähle die Sorted-PDF-Quelldatei aus. Die vorhandene Converted-CSV wird für diese Quelle neu erzeugt (Ollama zuerst, Fallback bei Fehler).</p>
+        <form method="post" action="/converted/retry" style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
+            <label class="small" style="min-width:520px;">Sorted-PDF (Quelle)
+                <select name="relativePath" required>
+                    <option value="" disabled selected>Bitte PDF auswählen...</option>
+                    <option th:each="p : ${sortedPdfFiles}" th:value="${p}" th:text="${p}"></option>
+                </select>
+            </label>
+            <button type="submit" class="secondary">Erneut mit Ollama konvertieren</button>
+        </form>
+    </div>
+
+    <div class="card" th:if="${stageName == 'interpreted' and !#lists.isEmpty(interpretedClarificationCases)}" style="margin-bottom:16px;">
+        <h3>Interpretation: Klärung/Retry nötig</h3>
+        <p class="small muted">Diese Dateien konnten nicht vollständig per Ollama interpretiert werden. Per Button kann die Ollama-Interpretation erneut ausgeführt werden.</p>
+        <div th:each="c : ${interpretedClarificationCases}" style="padding:10px 0; border-bottom:1px solid #eee;">
+            <div><strong th:text="${c.fileName}"></strong> <span class="small muted" th:text="${c.relativePath}"></span></div>
+            <div class="small" style="color:#b26a00;" th:text="${c.reason}"></div>
+            <form method="post" action="/interpreted/retry" style="margin-top:8px;">
+                <input type="hidden" name="relativePath" th:value="${c.relativePath}">
+                <button type="submit" class="secondary">Erneut mit Ollama interpretieren</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="card" th:if="${stageName == 'interpreted'}" style="margin-bottom:16px;">
+        <h3>Manuell neu mit Ollama interpretieren</h3>
+        <p class="small muted">Wähle die Converted-CSV-Quelldatei aus. Die vorhandene Interpreted-CSV wird neu erzeugt.</p>
+        <form method="post" action="/interpreted/retry" style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
+            <label class="small" style="min-width:520px;">Converted-CSV (Quelle)
+                <select name="relativePath" required>
+                    <option value="" disabled selected>Bitte CSV auswählen...</option>
+                    <option th:each="p : ${convertedCsvFiles}" th:value="${p}" th:text="${p}"></option>
+                </select>
+            </label>
+            <button type="submit" class="secondary">Erneut mit Ollama interpretieren</button>
+        </form>
+    </div>
+
+    <div class="card" th:if="${stageName == 'converted' or stageName == 'interpreted'}" style="margin-bottom:16px;">
+        <h3>Verarbeitungsstatus (letzte Meldungen)</h3>
+        <div class="small muted" id="stage-status-state">Wird geladen...</div>
+        <ul class="small retry-log" id="stage-status-log" style="margin:8px 0 0 16px; padding:0;"></ul>
+    </div>
+
+    <table>
+        <thead>
+        <tr><th>Datei</th><th>Pfad</th><th>Aktion</th></tr>
+        </thead>
+        <tbody>
+        <tr th:each="f : ${files}">
+            <td th:text="${f.contains('/') ? f.substring(f.lastIndexOf('/') + 1) : f}"></td>
+            <td><code th:text="${f}"></code></td>
+            <td><a th:href="@{/view(path=${f})}">Anzeigen</a></td>
+        </tr>
+        <tr th:if="${#lists.isEmpty(files)}">
+            <td colspan="3" class="muted">Keine Dateien.</td>
+        </tr>
+        </tbody>
+    </table>
 </main>
 <script>
 (function () {
@@ -92,106 +166,115 @@
   const retryFile = params.get('retryFile') || '';
   const panels = Array.from(document.querySelectorAll('.retry-status[data-file]'));
   const timers = new Map();
-
-  function esc(s) {
-    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function escapeHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   function fmtTs(ts) {
     if (!ts) return '';
-    try { return new Date(ts).toLocaleString('de-DE'); } catch (e) { return ts; }
+    try { return new Date(ts).toLocaleTimeString('de-DE'); } catch (e) { return ts; }
   }
-  function isTerminal(state) {
-    return state === 'OK' || state === 'FEHLER' || state === 'KLAERUNG_NOETIG' || state === 'UEBERSPRUNGEN';
-  }
-
-  async function loadStatus(file) {
-    const panel = panels.find(p => p.dataset.file === file);
-    if (!panel) return { running: false, terminal: false };
+  async function loadPanel(panel) {
+    const file = panel.getAttribute('data-file');
     const list = panel.querySelector('.retry-log');
     const stateEl = panel.querySelector('.retry-state');
-    const metaEl = panel.querySelector('.retry-meta');
+    if (!file || !list) return false;
     try {
-      const [statusResp, runningResp] = await Promise.all([
-        fetch('/api/status?stage=Stufe2&limit=30&file=' + encodeURIComponent(file), { cache: 'no-store' }),
-        fetch('/api/retry-status?file=' + encodeURIComponent(file), { cache: 'no-store' })
-      ]);
-      const items = statusResp.ok ? await statusResp.json() : [];
-      const runInfo = runningResp.ok ? await runningResp.json() : { running: false };
-      const running = !!runInfo.running;
-      const latest = items.length ? items[0] : null;
-      const terminal = latest ? isTerminal(latest.state) : false;
-
-      if (stateEl) {
-        stateEl.textContent = running ? 'Läuft gerade...' : (terminal ? ('Letzter Status: ' + latest.state) : 'Keine laufende Verarbeitung.');
-        stateEl.style.color = running ? '#8a5a00' : (latest && latest.state === 'FEHLER' ? '#b00020' : (latest && latest.state === 'KLAERUNG_NOETIG' ? '#8a5a00' : '#555'));
-      }
-      if (metaEl) {
-        if (latest) {
-          metaEl.textContent = 'Aktuell: ' + (latest.state || '') + ' – ' + (latest.message || '');
-        } else {
-          metaEl.textContent = 'Noch keine Status-Einträge für diese Datei.';
+        const res = await fetch('/api/status?file=' + encodeURIComponent(file) + '&stage=Stufe2&limit=12', { cache: 'no-store' });
+        const items = await res.json();
+        if (!Array.isArray(items) || items.length === 0) {
+          list.innerHTML = '<li class="muted">Noch kein Status für diese Datei.</li>';
+          if (stateEl) stateEl.textContent = '';
+          return false;
         }
-      }
-      if (list) {
-        list.innerHTML = items.map(it => {
-          const color = it.state === 'FEHLER' ? '#b00020' : (it.state === 'OK' ? '#1a7f37' : (it.state === 'KLAERUNG_NOETIG' ? '#8a5a00' : '#333'));
-          return '<li style="margin-bottom:4px; color:' + color + ';">'
-            + '<span class="muted">' + esc(fmtTs(it.timestamp)) + '</span> '
-            + '<strong>[' + esc(it.state || '') + ']</strong> '
-            + esc(it.message || '')
-            + '</li>';
+        list.innerHTML = items.map(function(it) {
+          const st = it.state || '';
+          const msg = escapeHtml(it.message || '');
+          const ts = escapeHtml(fmtTs(it.timestamp));
+          return '<li><span class="muted">[' + ts + ']</span> <span class="st-' + escapeHtml(st) + '">' + escapeHtml(st) + '</span> ' + msg + '</li>';
         }).join('');
+        const latest = items[0] || {};
+        const running = latest.state === 'INFO' && /Retry gestartet|angefordert|Läuft|gestartet/i.test(latest.message || '');
+        const done = latest.state === 'OK' || /erfolgreich/i.test(latest.message || '');
+        const failed = latest.state === 'FEHLER' || latest.state === 'KLAERUNG_NOETIG';
+        if (stateEl) stateEl.textContent = running ? 'läuft…' : (done ? 'abgeschlossen' : (failed ? 'fehlgeschlagen/klärungsbedürftig' : 'aktualisiert'));
+        const form = panel.parentElement.querySelector('.retry-form');
+        if (form) {
+          const btn = form.querySelector('.retry-btn');
+          const runningEl = form.querySelector('.retry-running');
+          if (btn) { btn.disabled = !!running; btn.textContent = running ? 'Läuft...' : 'Erneut mit Ollama einsortieren'; }
+          if (runningEl) runningEl.style.display = running ? 'inline' : 'none';
+        }
+        if (done) {
+          setTimeout(function() {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('retryFile');
+            window.location.href = url.toString();
+          }, 1200);
+        }
+        return running;
+      } catch (e) {
+        if (stateEl) stateEl.textContent = 'Status konnte nicht geladen werden';
+        return false;
       }
-
-      const form = document.querySelector('.retry-form[data-file="' + CSS.escape(file) + '"]');
-      if (form) {
-        const btn = form.querySelector('.retry-btn');
-        const runningEl = form.querySelector('.retry-running');
-        if (btn) { btn.disabled = running; btn.textContent = running ? 'Läuft...' : 'Erneut mit Ollama einsortieren'; }
-        if (runningEl) { runningEl.style.display = running ? 'inline' : 'none'; }
-      }
-      return { running, terminal };
-    } catch (e) {
-      if (stateEl) stateEl.textContent = 'Status konnte nicht geladen werden.';
-      return { running: false, terminal: false };
+  }
+  async function tick(panel) {
+    const running = await loadPanel(panel);
+    const file = panel.getAttribute('data-file');
+    if (running && file && !timers.has(file)) {
+      timers.set(file, setInterval(function() { loadPanel(panel); }, 2000));
+    }
+    if (!running && file && timers.has(file)) {
+      clearInterval(timers.get(file));
+      timers.delete(file);
     }
   }
-
-  function startPolling(file) {
-    if (timers.has(file)) return;
-    const tick = async () => {
-      const r = await loadStatus(file);
-      if (!r.running) {
-        // one final load after terminal/non-running; stop polling
-        clearInterval(timers.get(file));
-        timers.delete(file);
-      }
-    };
-    tick();
-    timers.set(file, setInterval(tick, 2000));
+  panels.forEach(function(panel) {
+    const btn = panel.querySelector('.retry-refresh');
+    if (btn) btn.addEventListener('click', function() { tick(panel); });
+    tick(panel);
+  });
+  if (retryFile) {
+    panels.forEach(function(panel) {
+      const f = panel.getAttribute('data-file') || '';
+      if (f.indexOf(retryFile) >= 0 || retryFile.indexOf(f) >= 0) tick(panel);
+    });
   }
 
-  panels.forEach(panel => {
-    const file = panel.dataset.file;
-    const refresh = panel.querySelector('.retry-refresh');
-    if (refresh) refresh.addEventListener('click', () => { loadStatus(file); });
-    loadStatus(file);
-  });
-
-  document.querySelectorAll('.retry-form').forEach(form => {
-    form.addEventListener('submit', () => {
-      const btn = form.querySelector('.retry-btn');
-      const runningEl = form.querySelector('.retry-running');
-      if (btn) { btn.disabled = true; btn.textContent = 'Läuft...'; }
-      if (runningEl) { runningEl.style.display = 'inline'; }
-      // polling will start after redirect; this just gives immediate feedback
-    });
-  });
-
-  if (retryFile) {
-    startPolling(retryFile);
-    // also keep polling briefly even if not marked running yet
-    setTimeout(() => { if (!timers.has(retryFile)) startPolling(retryFile); }, 1000);
+  // Stage status log for converted/interpreted
+  const main = document.querySelector('main[data-stage-name]');
+  const stageName = main ? (main.getAttribute('data-stage-name') || '') : '';
+  const stageMap = { converted: 'Stufe3', interpreted: 'Stufe4', sorted: 'Stufe2', input: 'Stufe1' };
+  const stageKey = stageMap[stageName] || '';
+  const stageLog = document.getElementById('stage-status-log');
+  const stageState = document.getElementById('stage-status-state');
+  async function loadStageStatus() {
+    if (!stageLog || !stageKey) return;
+    try {
+      const res = await fetch('/api/status?stage=' + encodeURIComponent(stageKey) + '&limit=20', { cache: 'no-store' });
+      const items = await res.json();
+      if (!Array.isArray(items) || items.length === 0) {
+        stageLog.innerHTML = '<li class="muted">Noch keine Statusmeldungen für diese Stufe.</li>';
+        if (stageState) stageState.textContent = 'Keine Meldungen.';
+        return;
+      }
+      stageLog.innerHTML = items.map(function(it) {
+        const st = it.state || '';
+        const msg = escapeHtml(it.message || '');
+        const ts = escapeHtml(fmtTs(it.timestamp));
+        const file = escapeHtml(it.file || '');
+        return '<li><span class="muted">[' + ts + ']</span> <span class="st-' + escapeHtml(st) + '">' + escapeHtml(st) + '</span> <span class="muted">' + file + '</span> ' + msg + '</li>';
+      }).join('');
+      const latest = items[0] || {};
+      const running = latest.state === 'INFO' && /Retry gestartet|angefordert|Läuft|gestartet|Ollama/i.test(latest.message || '');
+      if (stageState) stageState.textContent = running ? 'Läuft… (automatische Aktualisierung)' : 'Aktualisiert.';
+      if (running) setTimeout(loadStageStatus, 2000);
+    } catch (e) {
+      if (stageState) stageState.textContent = 'Status konnte nicht geladen werden.';
+    }
+  }
+  if (stageLog && stageKey && (stageName === 'converted' || stageName === 'interpreted')) {
+    loadStageStatus();
+    setInterval(loadStageStatus, 5000);
   }
 })();
 </script>

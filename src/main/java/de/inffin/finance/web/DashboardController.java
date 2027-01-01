@@ -103,11 +103,12 @@ public class DashboardController {
                                        @RequestParam String accountHolder,
                                        @RequestParam String statementDate,
                                        @RequestParam(name = "learnMapping", defaultValue = "false") boolean learnMapping,
+                                       @RequestParam(name = "learnMode", defaultValue = "update") String learnMode,
                                        RedirectAttributes ra) {
         try {
             java.time.LocalDate d = java.time.LocalDate.parse(statementDate);
-            pipelineService.resolveClarification(fileName, bank, type, iban, accountHolder, d, learnMapping);
-            ra.addFlashAttribute("message", "Klaerung geloest: " + fileName + (learnMapping ? " (Mapping-Profil gelernt/aktualisiert)" : ""));
+            pipelineService.resolveClarification(fileName, bank, type, iban, accountHolder, d, learnMapping, learnMode);
+            ra.addFlashAttribute("message", "Klaerung geloest: " + fileName + (learnMapping ? " (Mapping-Profil gelernt/aktualisiert, Modus=" + learnMode + ")" : ""));
         } catch (Exception e) {
             ra.addFlashAttribute("message", "Klaerung konnte nicht geloest werden: " + e.getMessage());
         }
@@ -120,7 +121,8 @@ public class DashboardController {
             ra.addFlashAttribute("message", "Retry fehlgeschlagen: Dateiname fehlt.");
             return "redirect:/stage?name=sorted";
         }
-        if (!runningRetries.add(safeName)) {
+        String key = "Stufe2:" + safeName;
+        if (!runningRetries.add(key)) {
             ra.addFlashAttribute("message", "Retry laeuft bereits fuer " + safeName + ". Bitte Status unten abwarten.");
             return "redirect:/stage?name=sorted&retryFile=" + urlEncode(safeName);
         }
@@ -134,11 +136,55 @@ public class DashboardController {
                 statusStore.add(new de.inffin.finance.model.StageStatus("Stufe2", safeName, "FEHLER",
                         "Retry fehlgeschlagen: " + msg, null));
             } finally {
-                runningRetries.remove(safeName);
+                runningRetries.remove(key);
             }
         });
         ra.addFlashAttribute("message", "Retry gestartet fuer " + safeName + ". Der Live-Status wird unten aktualisiert.");
         return "redirect:/stage?name=sorted&retryFile=" + urlEncode(safeName);
+    }
+
+    @PostMapping("/converted/retry")
+    public String retryConverted(@RequestParam String relativePath, RedirectAttributes ra) {
+        String safeName = relativePath == null ? "" : relativePath.trim();
+        if (safeName.isEmpty()) { ra.addFlashAttribute("message", "Retry fehlgeschlagen: Pfad fehlt."); return "redirect:/stage?name=converted"; }
+        String fileName = java.nio.file.Path.of(safeName).getFileName().toString();
+        String key = "Stufe3:" + safeName;
+        if (!runningRetries.add(key)) {
+            ra.addFlashAttribute("message", "Retry laeuft bereits fuer " + fileName + ".");
+            return "redirect:/stage?name=converted&retryFile=" + urlEncode(safeName);
+        }
+        statusStore.add(new de.inffin.finance.model.StageStatus("Stufe3", fileName, "INFO", "Retry angefordert (UI): " + fileName + " wird im Hintergrund verarbeitet.", null));
+        retryExecutor.submit(() -> {
+            try { pipelineService.retryConversionWithOllama(safeName); }
+            catch (Exception e) {
+                String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                statusStore.add(new de.inffin.finance.model.StageStatus("Stufe3", fileName, "FEHLER", "Retry fehlgeschlagen: " + msg, null));
+            } finally { runningRetries.remove(key); }
+        });
+        ra.addFlashAttribute("message", "Retry gestartet fuer " + fileName + ". Der Live-Status wird unten aktualisiert.");
+        return "redirect:/stage?name=converted&retryFile=" + urlEncode(safeName);
+    }
+
+    @PostMapping("/interpreted/retry")
+    public String retryInterpreted(@RequestParam String relativePath, RedirectAttributes ra) {
+        String safeName = relativePath == null ? "" : relativePath.trim();
+        if (safeName.isEmpty()) { ra.addFlashAttribute("message", "Retry fehlgeschlagen: Pfad fehlt."); return "redirect:/stage?name=interpreted"; }
+        String fileName = java.nio.file.Path.of(safeName).getFileName().toString();
+        String key = "Stufe4:" + safeName;
+        if (!runningRetries.add(key)) {
+            ra.addFlashAttribute("message", "Retry laeuft bereits fuer " + fileName + ".");
+            return "redirect:/stage?name=interpreted&retryFile=" + urlEncode(safeName);
+        }
+        statusStore.add(new de.inffin.finance.model.StageStatus("Stufe4", fileName, "INFO", "Retry angefordert (UI): " + fileName + " wird im Hintergrund verarbeitet.", null));
+        retryExecutor.submit(() -> {
+            try { pipelineService.retryInterpretationWithOllama(safeName); }
+            catch (Exception e) {
+                String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                statusStore.add(new de.inffin.finance.model.StageStatus("Stufe4", fileName, "FEHLER", "Retry fehlgeschlagen: " + msg, null));
+            } finally { runningRetries.remove(key); }
+        });
+        ra.addFlashAttribute("message", "Retry gestartet fuer " + fileName + ". Der Live-Status wird unten aktualisiert.");
+        return "redirect:/stage?name=interpreted&retryFile=" + urlEncode(safeName);
     }
 
     @GetMapping("/api/status")
@@ -160,11 +206,19 @@ public class DashboardController {
 
     @GetMapping("/api/retry-status")
     @ResponseBody
-    public java.util.Map<String, Object> apiRetryStatus(@RequestParam String file) {
+    public java.util.Map<String, Object> apiRetryStatus(@RequestParam String file,
+                                                        @RequestParam(required = false) String stage) {
         String safeName = file == null ? "" : file.trim();
+        String stageName = stage == null ? "" : stage.trim();
+        boolean running = runningRetries.contains(safeName) || runningRetries.contains(stageName + ":" + safeName);
+        if (!running) {
+            for (String k : runningRetries) {
+                if (k.equals(safeName) || k.endsWith(":" + safeName)) { running = true; break; }
+            }
+        }
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("file", safeName);
-        m.put("running", runningRetries.contains(safeName));
+        m.put("running", running);
         return m;
     }
 
@@ -359,7 +413,16 @@ public class DashboardController {
         }));
         model.addAttribute("base", workspace.baseDir().toString());
         model.addAttribute("clarificationCases", pipelineService.listClarificationCases());
+        model.addAttribute("convertedClarificationCases", pipelineService.listConversionClarificationCases());
+        model.addAttribute("interpretedClarificationCases", pipelineService.listInterpretationClarificationCases());
         model.addAttribute("mappings", mappingService.listProfiles());
+        model.addAttribute("sortedPdfFiles", listFiles(workspace.sortedDir()).stream()
+                .filter(p -> p.toLowerCase().endsWith(".pdf"))
+                .filter(p -> !p.contains("_Klaerung_noetig/"))
+                .toList());
+        model.addAttribute("convertedCsvFiles", listFiles(workspace.convertedDir()).stream()
+                .filter(p -> p.toLowerCase().endsWith(".csv"))
+                .toList());
         return "stage";
     }
     @GetMapping("/view")
@@ -505,6 +568,65 @@ public class DashboardController {
         mappingService.deleteProfile(id);
         ra.addFlashAttribute("message", "Mapping gelöscht: " + id);
         return "redirect:/mappings";
+    }
+
+    @PostMapping("/mappings/save")
+    public String saveMapping(@RequestParam(required = false) String originalId,
+                              @RequestParam String bank,
+                              @RequestParam String type,
+                              @RequestParam(name = "active", defaultValue = "false") boolean active,
+                              @RequestParam(required = false) String containsAll,
+                              @RequestParam(required = false) String containsAny,
+                              @RequestParam(required = false) String containsNone,
+                              @RequestParam(required = false) String bankLabel,
+                              @RequestParam(required = false) String typeLabel,
+                              @RequestParam(required = false) String ibanLabel,
+                              @RequestParam(required = false) String holderLabel,
+                              @RequestParam(required = false) String dateLabel,
+                              @RequestParam(required = false) String dateFormat,
+                              @RequestParam(required = false) String bankRegex,
+                              @RequestParam(required = false) String typeRegex,
+                              @RequestParam(required = false) String ibanRegex,
+                              @RequestParam(required = false) String holderRegex,
+                              @RequestParam(required = false) String dateRegex,
+                              RedirectAttributes ra) {
+        try {
+            var saved = mappingService.saveProfileManual(originalId, bank, type, active, containsAll, containsAny, containsNone,
+                    bankLabel, typeLabel, ibanLabel, holderLabel, dateLabel, dateFormat,
+                    bankRegex, typeRegex, ibanRegex, holderRegex, dateRegex);
+            ra.addFlashAttribute("message", "Mapping gespeichert: " + saved.id() + " v" + saved.version());
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Mapping konnte nicht gespeichert werden: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+        return "redirect:/mappings";
+    }
+
+    @PostMapping("/mappings/dry-run")
+    public String dryRunMapping(@RequestParam String id,
+                                @RequestParam String pdfRelativePath,
+                                RedirectAttributes ra) {
+        try {
+            var res = mappingService.dryRunProfile(id, pdfRelativePath);
+            StringBuilder sb = new StringBuilder();
+            sb.append("Dry-Run ").append(id).append(" -> ").append(res.complete() ? "VOLLSTÄNDIG" : "UNVOLLSTÄNDIG")
+                    .append(" (Confidence ").append(String.format(java.util.Locale.ROOT, "%.2f", res.confidence())).append("). ")
+                    .append(res.reason());
+            if (res.recognizedFields() != null && !res.recognizedFields().isEmpty()) sb.append(" | Felder: ").append(res.recognizedFields());
+            if (res.markerChecks() != null && !res.markerChecks().isEmpty()) sb.append(" | Marker: ").append(res.markerChecks());
+            ra.addFlashAttribute("message", sb.toString());
+        } catch (Exception e) {
+            ra.addFlashAttribute("message", "Dry-Run fehlgeschlagen: " + e.getMessage());
+        }
+        return "redirect:/mappings";
+    }
+
+    @GetMapping("/api/mapping")
+    @ResponseBody
+    public java.util.Map<String, Object> apiMapping(@RequestParam String id) {
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("id", id);
+        out.put("json", mappingService.getProfileJson(id).orElse(""));
+        return out;
     }
 
     @PostMapping("/mappings/reset")

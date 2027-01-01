@@ -140,3 +140,5 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ZINS-004 | AnalysisBalancesTest#manualRateChangesAreShownSegmentedAndRetroactively |
 | REQ-ZINS-005 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ZINS-006 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
+| REQ-M4L-009 | MappingManualAndDryRunTest#manualSaveAndDryRun_workWithSyntheticPdf |
+| REQ-LLM-001 | OllamaServiceLocalOnlyTest#extractMetadataReportsHttpErrorDetail, OllamaServiceLocalOnlyTest#localOllamaClassificationIsValidated |

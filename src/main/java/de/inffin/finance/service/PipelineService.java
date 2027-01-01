@@ -420,6 +420,11 @@ public class PipelineService {
 
     public synchronized void resolveClarification(String fileName, String bank, String type, String iban,
                                                   String accountHolder, LocalDate statementDate, boolean learnMapping) throws Exception {
+        resolveClarification(fileName, bank, type, iban, accountHolder, statementDate, learnMapping, "update");
+    }
+
+    public synchronized void resolveClarification(String fileName, String bank, String type, String iban,
+                                                  String accountHolder, LocalDate statementDate, boolean learnMapping, String learnMode) throws Exception {
         Path clar = workspace.sortedDir().resolve("_Klaerung_noetig");
         Path src = clar.resolve(fileName).normalize();
         if (!src.startsWith(clar) || !Files.exists(src)) throw new IllegalArgumentException("Datei nicht gefunden");
@@ -429,8 +434,8 @@ public class PipelineService {
         if (learnMapping) {
             try {
                 String text = pdfTextExtractor.extractText(src);
-                mappingService.learnFromConfirmation(text, fileName, bank, type, iban, accountHolder, statementDate);
-                statusStore.add(new StageStatus("Mapping", fileName, "OK", "Mapping-Profil aus Klaerung gelernt/aktualisiert", null));
+                mappingService.learnFromConfirmation(text, fileName, bank, type, iban, accountHolder, statementDate, learnMode);
+                statusStore.add(new StageStatus("Mapping", fileName, "OK", "Mapping-Profil aus Klaerung gelernt/aktualisiert (" + (learnMode == null ? "update" : learnMode) + ")", null));
             } catch (Exception e) {
                 statusStore.add(new StageStatus("Mapping", fileName, "WARNUNG", "Profil konnte nicht gelernt werden: " + safeMsg(e), null));
             }
@@ -471,6 +476,147 @@ public class PipelineService {
         if (missing.isEmpty()) return "keine (aber Konfidenz niedrig)";
         return "fehlend: " + String.join(", ", missing);
     }
+    public synchronized void retryConversionWithOllama(String relativePath) throws Exception {
+        Path rel = safeRelative(relativePath);
+        Path src = resolveAgainstStageDir(workspace.sortedDir(), rel);
+        if (!src.startsWith(workspace.sortedDir()) || !Files.exists(src) || !Files.isRegularFile(src)) {
+            throw new IllegalArgumentException("Quelldatei nicht gefunden: " + relativePath);
+        }
+        Path stageRel = workspace.sortedDir().relativize(src);
+        statusStore.add(new StageStatus("Stufe3", src.getFileName().toString(), "INFO", "Retry gestartet: erneute Ollama-Konvertierung für " + src.getFileName(), rel(src)));
+        deleteConvertedOutputs(stageRel);
+        clearConversionClarification(stageRel);
+        boolean ok = convertOneForced(src);
+        if (!ok) {
+            markConversionClarification(stageRel, "Konvertierung lieferte kein Ergebnis");
+            statusStore.add(new StageStatus("Stufe3", src.getFileName().toString(), "KLAERUNG_NOETIG", "Konvertierung lieferte kein Ergebnis", rel(src)));
+        }
+    }
+
+    public synchronized void retryInterpretationWithOllama(String relativePath) throws Exception {
+        Path rel = safeRelative(relativePath);
+        Path src = resolveAgainstStageDir(workspace.convertedDir(), rel);
+        if (!src.startsWith(workspace.convertedDir()) || !Files.exists(src) || !Files.isRegularFile(src)) {
+            throw new IllegalArgumentException("Quelldatei nicht gefunden: " + relativePath);
+        }
+        Path stageRel = workspace.convertedDir().relativize(src);
+        statusStore.add(new StageStatus("Stufe4", src.getFileName().toString(), "INFO", "Retry gestartet: erneute Ollama-Interpretation für " + src.getFileName(), rel(src)));
+        Path out = workspace.interpretedDir().resolve(stageRel);
+        Files.deleteIfExists(out);
+        clearInterpretationClarification(stageRel);
+        boolean ok = interpretOne(src, true);
+        if (!ok) {
+            markInterpretationClarification(stageRel, "Interpretation lieferte kein Ergebnis");
+            statusStore.add(new StageStatus("Stufe4", src.getFileName().toString(), "KLAERUNG_NOETIG", "Interpretation lieferte kein Ergebnis", rel(src)));
+        }
+    }
+
+    public List<ClarificationCase> listConversionClarificationCases() {
+        return listClarificationCases(workspace.convertedClarificationDir(), workspace.convertedDir());
+    }
+
+    public List<ClarificationCase> listInterpretationClarificationCases() {
+        return listClarificationCases(workspace.interpretedClarificationDir(), workspace.interpretedDir());
+    }
+
+    private List<ClarificationCase> listClarificationCases(Path clarDir, Path baseDir) {
+        if (!Files.exists(clarDir)) return List.of();
+        try (Stream<Path> s = Files.list(clarDir)) {
+            return s.filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().endsWith(".json"))
+                    .map(p -> readGenericClarificationCase(p, baseDir))
+                    .filter(c -> c != null)
+                    .sorted(Comparator.comparing(ClarificationCase::fileName, String.CASE_INSENSITIVE_ORDER))
+                    .toList();
+        } catch (IOException e) {
+            log.warn("Kann Klärfälle nicht lesen {}: {}", clarDir, e.toString());
+            return List.of();
+        }
+    }
+
+    private ClarificationCase readGenericClarificationCase(Path json, Path baseDir) {
+        try {
+            var n = mapper.readTree(json.toFile());
+            String rel = n.path("relativePath").asText(json.getFileName().toString().replace(".json", ""));
+            String msg = n.path("message").asText("");
+            String file = Path.of(rel).getFileName().toString();
+            return new ClarificationCase(file, rel, 0.0, msg, "", "", "", "", "", null, null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void markConversionClarification(Path relative, String message) {
+        writeClarificationMarker(workspace.convertedClarificationDir(), relative, message);
+    }
+    private void clearConversionClarification(Path relative) {
+        deleteClarificationMarker(workspace.convertedClarificationDir(), relative);
+    }
+    private void markInterpretationClarification(Path relative, String message) {
+        writeClarificationMarker(workspace.interpretedClarificationDir(), relative, message);
+    }
+    private void clearInterpretationClarification(Path relative) {
+        deleteClarificationMarker(workspace.interpretedClarificationDir(), relative);
+    }
+
+    private void writeClarificationMarker(Path clarDir, Path relative, String message) {
+        try {
+            Files.createDirectories(clarDir);
+            Path marker = clarDir.resolve(relative.toString().replace('/', '_').replace('\\', '_') + ".json");
+            var n = mapper.createObjectNode();
+            n.put("relativePath", relative.toString().replace('\\', '/'));
+            n.put("message", message == null ? "" : message);
+            n.put("updatedAt", Instant.now().toString());
+            FileUtil.writeAtomically(marker, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(n));
+        } catch (Exception e) {
+            log.warn("Konnte Klärungsmarker nicht schreiben: {}", e.toString());
+        }
+    }
+    private void deleteClarificationMarker(Path clarDir, Path relative) {
+        try {
+            Path marker = clarDir.resolve(relative.toString().replace('/', '_').replace('\\', '_') + ".json");
+            Files.deleteIfExists(marker);
+        } catch (Exception ignored) {}
+    }
+
+    private Path safeRelative(String relativePath) {
+        Path rel = Path.of(relativePath).normalize();
+        if (rel.isAbsolute() || rel.toString().contains("..")) throw new IllegalArgumentException("Ungültiger Pfad");
+        return rel;
+    }
+
+    private Path resolveAgainstStageDir(Path stageDir, Path rel) {
+        Path direct = stageDir.resolve(rel).normalize();
+        if (Files.exists(direct) && direct.startsWith(stageDir)) return direct;
+        Path base = workspace.baseDir().toAbsolutePath().normalize();
+        Path fromBase = base.resolve(rel).normalize();
+        if (Files.exists(fromBase) && fromBase.startsWith(stageDir)) return fromBase;
+        if (rel.getNameCount() > 1) {
+            String first = rel.getName(0).toString();
+            if (first.equalsIgnoreCase(stageDir.getFileName().toString())) {
+                Path stripped = stageDir.resolve(rel.subpath(1, rel.getNameCount())).normalize();
+                if (stripped.startsWith(stageDir)) return stripped;
+            }
+        }
+        return direct;
+    }
+
+    private void deleteConvertedOutputs(Path relative) throws IOException {
+        String baseName = stripExt(relative.getFileName().toString());
+        Path outDir = workspace.convertedDir().resolve(relative).getParent();
+        if (outDir == null) return;
+        Files.deleteIfExists(outDir.resolve(baseName + ".csv"));
+        Files.deleteIfExists(outDir.resolve(baseName + "_bestaende.csv"));
+        Files.deleteIfExists(outDir.resolve(baseName + "_umsaetze.csv"));
+    }
+
+    private boolean convertOneForced(Path sortedPdf) throws IOException {
+        // force regeneration by removing existing outputs for this source
+        Path relative = workspace.sortedDir().relativize(sortedPdf);
+        deleteConvertedOutputs(relative);
+        return convertOne(sortedPdf);
+    }
+
     private int convertAllSorted() {
         int count = 0;
         for (Path pdf : listFilesRecursive(workspace.sortedDir(), ".pdf")) {
@@ -479,6 +625,7 @@ public class PipelineService {
                 if (convertOne(pdf)) count++;
             } catch (Exception e) {
                 log.warn("Konvertierung fehlgeschlagen {}: {}", pdf.getFileName(), e.toString());
+                try { markConversionClarification(workspace.sortedDir().relativize(pdf), "Konvertierung fehlgeschlagen: " + safeMsg(e)); } catch (Exception ignored) {}
                 statusStore.add(new StageStatus("Stufe3", pdf.getFileName().toString(), "FEHLER", safeMsg(e), null));
             }
         }
@@ -502,22 +649,76 @@ public class PipelineService {
             boolean needBest = !Files.exists(best);
             boolean needUms = !Files.exists(ums);
             if (!needBest && !needUms) return false;
+            String hints = mappingService.getConversionHints(n(meta.bank()), type.label());
+            OllamaService.ConversionExtraction llm = ollamaService.extractDepotFromDocument(text, sortedPdf.getFileName().toString(),
+                    n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), hints);
+            if (llm.ok()) {
+                try { mappingService.learnConversionHints(n(meta.bank()), type.label(), text); } catch (Exception ignored) {}
+                if (needBest) {
+                    FileUtil.writeAtomically(best, renderDepotBestand(meta, sortedPdf, llm.rows(), type));
+                    statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Bestände CSV per Ollama erzeugt (" + llm.rows().size() + " Zeilen)", rel(best)));
+                }
+                if (needUms) {
+                    FileUtil.writeAtomically(ums, renderDepotUmsaetze(meta, sortedPdf, llm.rows2(), type));
+                    statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Umsätze CSV per Ollama erzeugt (" + llm.rows2().size() + " Zeilen)", rel(ums)));
+                }
+                clearConversionClarification(relative);
+                return true;
+            }
+            // Ollama fehlgeschlagen -> deterministischer Fallback + Retry-Marker
             ParsedDepot depot = parseDepot(text);
+            boolean detHas = !depot.positions().isEmpty() || !depot.transactions().isEmpty();
+            if (!detHas) {
+                // Typ-Fallback: als Depot erkannt, aber keine Depotdaten; evtl. Giro-Buchungsauszug falsch einsortiert
+                List<Map<String, String>> bookingRows = parseBookings(text);
+                if (!bookingRows.isEmpty()) {
+                    Path out = outDir.resolve(baseName + ".csv");
+                    Files.deleteIfExists(best);
+                    Files.deleteIfExists(ums);
+                    FileUtil.writeAtomically(out, renderBookingCsv(meta, sortedPdf, bookingRows, AccountType.GIRO));
+                    markConversionClarification(relative, "[TYPE_FALLBACK_GIRO] Als Depot einsortiert, aber Buchungszeilen erkannt; als Giro-CSV konvertiert.");
+                    statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "WARN", "[TYPE_FALLBACK_GIRO] Keine Depotdaten, aber Buchungen erkannt. Als Giro-CSV konvertiert (bitte Sortierung/Typ prüfen).", rel(out)));
+                    return true;
+                }
+                markConversionClarification(relative, "[NO_ROWS] Ollama und Parser lieferten keine Depotdaten: " + llm.error());
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "KLAERUNG_NOETIG", "[NO_ROWS] Keine Depotdaten erkannt (Ollama+Parser): " + llm.error(), rel(sortedPdf)));
+            } else {
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "WARN", "[FALLBACK_DETERMINISTIC] Ollama fehlgeschlagen, deterministischer Parser genutzt: " + llm.error(), rel(sortedPdf)));
+                markConversionClarification(relative, "[FALLBACK_DETERMINISTIC] Ollama-Konvertierung fehlgeschlagen: " + llm.error());
+            }
             if (needBest) {
                 FileUtil.writeAtomically(best, renderDepotBestand(meta, sortedPdf, depot.positions(), type));
-                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Bestände CSV erzeugt", rel(best)));
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Bestände CSV per Fallback erzeugt (" + depot.positions().size() + " Zeilen)", rel(best)));
             }
             if (needUms) {
                 FileUtil.writeAtomically(ums, renderDepotUmsaetze(meta, sortedPdf, depot.transactions(), type));
-                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Umsätze CSV erzeugt", rel(ums)));
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Umsätze CSV per Fallback erzeugt (" + depot.transactions().size() + " Zeilen)", rel(ums)));
             }
             return needBest || needUms;
         } else {
             Path out = outDir.resolve(baseName + ".csv");
             if (Files.exists(out)) return false;
+            String hints = mappingService.getConversionHints(n(meta.bank()), type.label());
+            OllamaService.ConversionExtraction llm = ollamaService.extractBookingsFromDocument(text, sortedPdf.getFileName().toString(),
+                    n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), hints);
+            if (llm.ok()) {
+                try { mappingService.learnConversionHints(n(meta.bank()), type.label(), text); } catch (Exception ignored) {}
+                FileUtil.writeAtomically(out, renderBookingCsv(meta, sortedPdf, llm.rows(), type));
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "CSV per Ollama erzeugt (" + llm.rows().size() + " Zeilen)", rel(out)));
+                clearConversionClarification(relative);
+                return true;
+            }
             List<Map<String, String>> rows = parseBookings(text);
+            if (!rows.isEmpty()) {
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "WARN", "[FALLBACK_DETERMINISTIC] Ollama fehlgeschlagen, deterministischer Parser genutzt: " + llm.error(), rel(sortedPdf)));
+                markConversionClarification(relative, "[FALLBACK_DETERMINISTIC] Ollama-Konvertierung fehlgeschlagen: " + llm.error());
+                FileUtil.writeAtomically(out, renderBookingCsv(meta, sortedPdf, rows, type));
+                statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "CSV per Fallback erzeugt (" + rows.size() + " Zeilen)", rel(out)));
+                return true;
+            }
+            markConversionClarification(relative, "[NO_ROWS] Ollama und Parser lieferten keine Buchungen: " + llm.error());
+            statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "KLAERUNG_NOETIG", "[NO_ROWS] Keine Buchungen erkannt (Ollama+Parser): " + llm.error(), rel(sortedPdf)));
             FileUtil.writeAtomically(out, renderBookingCsv(meta, sortedPdf, rows, type));
-            statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "CSV erzeugt (" + rows.size() + " Zeilen)", rel(out)));
             return true;
         }
     }
@@ -631,24 +832,28 @@ public class PipelineService {
         int count = 0;
         for (Path csv : listFilesRecursive(workspace.convertedDir(), ".csv")) {
             try {
-                if (interpretOne(csv)) count++;
+                if (interpretOne(csv, false)) count++;
             } catch (Exception e) {
                 log.warn("Interpretation fehlgeschlagen {}: {}", csv.getFileName(), e.toString());
+                try { markInterpretationClarification(workspace.convertedDir().relativize(csv), "Interpretation fehlgeschlagen: " + safeMsg(e)); } catch (Exception ignored) {}
                 statusStore.add(new StageStatus("Stufe4", csv.getFileName().toString(), "FEHLER", safeMsg(e), null));
             }
         }
         return count;
     }
 
-    private boolean interpretOne(Path convertedCsv) throws IOException {
+    private boolean interpretOne(Path convertedCsv) throws IOException { return interpretOne(convertedCsv, false); }
+
+    private boolean interpretOne(Path convertedCsv, boolean force) throws IOException {
         Path relative = workspace.convertedDir().relativize(convertedCsv);
         Path out = workspace.interpretedDir().resolve(relative);
-        if (Files.exists(out)) return false;
+        if (!force && Files.exists(out)) return false;
         Files.createDirectories(out.getParent());
 
         List<String> lines = Files.readAllLines(convertedCsv);
         if (lines.isEmpty()) {
             FileUtil.writeAtomically(out, "");
+            clearInterpretationClarification(relative);
             return true;
         }
         // Parse CSV minimally by using commons-csv
@@ -667,7 +872,8 @@ public class PipelineService {
         else csv = renderInterpretedBooking(records);
 
         FileUtil.writeAtomically(out, csv);
-        statusStore.add(new StageStatus("Stufe4", convertedCsv.getFileName().toString(), "OK", "Interpretiert (" + records.size() + " Zeilen)", rel(out)));
+        clearInterpretationClarification(relative);
+        statusStore.add(new StageStatus("Stufe4", convertedCsv.getFileName().toString(), "OK", "Interpretiert (" + records.size() + " Zeilen, Ollama immer verwendet)", rel(out)));
         return true;
     }
 
@@ -689,49 +895,67 @@ public class PipelineService {
                 Double amount = parseAmount(amountStr);
                 String sign = resolveSign(amount, direction, rawDesc);
                 double abs = amount == null ? 0.0 : Math.abs(amount);
-                String buchungstyp = classifyBookingType(rawDesc, get(r, "buchungsart"), sign);
-                String kat = classifyCategory(rawDesc, buchungstyp);
+                String ruleBuchungstyp = classifyBookingType(rawDesc, get(r, "buchungsart"), sign);
+                String ruleKat = classifyCategory(rawDesc, ruleBuchungstyp);
+                String buchungstyp = ruleBuchungstyp;
+                String kat = ruleKat;
                 String source = "regel";
                 String modelOrRule = "rules-v1";
                 double confidence = "Sonstiges".equals(kat) ? 0.55 : 0.75;
                 String cpNormFinal = cpNorm;
-                // REQ-CAT-008: rule result wins over LLM proposal; LLM only fills gaps.
-                if ("Sonstiges".equals(kat) || "Sonstiges".equals(buchungstyp)) {
-                    String cacheKey = (normalizeParty(rawDesc) + "|" + normalizeParty(cpRaw) + "|" + sign + "|" + buchungstyp).toLowerCase(Locale.ROOT);
-                    OllamaService.ClassificationResult llm = llmCache.get(cacheKey);
-                    if (llm == null) {
-                        llm = ollamaService.classifyBooking(rawDesc, cpRaw, amountStr, buchungstyp);
-                        llmCache.put(cacheKey, llm);
+                // REQ-ST4-005: Ollama wird für die Interpretation immer verwendet (validiert, mit Regel-Fallback/Guardrails)
+                String cacheKey = (normalizeParty(rawDesc) + "|" + normalizeParty(cpRaw) + "|" + sign + "|" + buchungstyp).toLowerCase(Locale.ROOT);
+                OllamaService.ClassificationResult llm = llmCache.get(cacheKey);
+                if (llm == null) {
+                    llm = ollamaService.classifyBooking(rawDesc, cpRaw, amountStr, buchungstyp);
+                    llmCache.put(cacheKey, llm);
+                }
+                if (llm.ok()) {
+                    boolean llmUsed = false;
+                    boolean ruleIsSpecific = !"Sonstiges".equals(ruleKat) && !"unkategorisiert".equals(ruleKat);
+                    if (llm.kategorieHaupt() != null && !llm.kategorieHaupt().isBlank()) {
+                        String llmKat = llm.kategorieHaupt();
+                        if (!CategoryService.BASELINE_CATEGORIES.contains(llmKat)
+                                && !categoryService.activeNames().contains(llmKat)) {
+                            try { categoryService.propose(llmKat, llm.begruendung(), "llm"); }
+                            catch (Exception ignored) { llmKat = "unkategorisiert"; }
+                        }
+                        boolean llmIsSpecific = !"Sonstiges".equals(llmKat) && !"unkategorisiert".equals(llmKat);
+                        if (llmIsSpecific && (!ruleIsSpecific || (!isStrongRuleCategory(ruleKat) && llm.konfidenz() >= 0.5))) {
+                            kat = llmKat;
+                            llmUsed = true;
+                        }
                     }
-                    if (llm.ok()) {
-                        if ("Sonstiges".equals(kat)) {
-                            kat = llm.kategorieHaupt();
-                            // REQ-CAT-002/007: neue Kategorie lokal persistieren, Grund/Beleg ablegen
-                            if (!CategoryService.BASELINE_CATEGORIES.contains(kat)
-                                    && !categoryService.activeNames().contains(kat)) {
-                                try {
-                                    categoryService.propose(kat, llm.begruendung(), "llm");
-                                } catch (Exception ignored) {
-                                    kat = "unkategorisiert";
-                                    confidence = 0.2;
-                                }
-                            }
-                        }
-                        if ("Sonstiges".equals(buchungstyp)) buchungstyp = llm.buchungstyp();
-                        if (llm.gegenparteiNormalisiert() != null && !llm.gegenparteiNormalisiert().isBlank()) {
-                            cpNormFinal = normalizeParty(llm.gegenparteiNormalisiert());
-                        }
+                    boolean ruleTypeSpecific = !"Sonstiges".equals(ruleBuchungstyp);
+                    boolean llmTypeSpecific = llm.buchungstyp() != null && !llm.buchungstyp().isBlank() && !"Sonstiges".equals(llm.buchungstyp());
+                    if (llmTypeSpecific && (!ruleTypeSpecific || (!isStrongRuleBookingType(ruleBuchungstyp) && llm.konfidenz() >= 0.5))) {
+                        buchungstyp = llm.buchungstyp();
+                        llmUsed = true;
+                    }
+                    if (llm.gegenparteiNormalisiert() != null && !llm.gegenparteiNormalisiert().isBlank()
+                            && !"Sonstiges".equals(llm.gegenparteiNormalisiert())) {
+                        cpNormFinal = normalizeParty(llm.gegenparteiNormalisiert());
+                        llmUsed = true;
+                    }
+                    if (llmUsed) {
                         source = "llm";
-                        modelOrRule = llm.modell();
+                        modelOrRule = llm.modell() == null ? "" : llm.modell();
                         confidence = llm.konfidenz();
                     } else {
-                        if ("Sonstiges".equals(kat)) {
-                            kat = "unkategorisiert";
-                            source = "regel";
-                            modelOrRule = "rules-v1+llm-unavailable";
-                            confidence = 0.20;
-                        }
+                        source = "regel+llm";
+                        modelOrRule = "rules-v1+llm-validated";
+                        confidence = Math.max(confidence, llm.konfidenz());
                     }
+                } else {
+                    if ("Sonstiges".equals(kat)) {
+                        kat = "unkategorisiert";
+                        modelOrRule = "rules-v1+llm-unavailable";
+                        confidence = 0.20;
+                    } else {
+                        modelOrRule = "rules-v1+llm-unavailable";
+                        confidence = Math.min(confidence, 0.60);
+                    }
+                    source = "regel";
                 }
                 String kontoTyp = get(r, "kontotyp");
                 String iban = get(r, "iban");
@@ -860,6 +1084,14 @@ public class PipelineService {
         if (l.contains("steuer")) return "Steuer";
         if (l.contains("gebühr") || l.contains("gebuehr")) return "Gebühr";
         return "Sonstiges";
+    }
+
+    private boolean isStrongRuleCategory(String kat) {
+        return java.util.Set.of("Kapitalerträge", "Steuern", "Gebühren", "Umbuchung").contains(kat);
+    }
+
+    private boolean isStrongRuleBookingType(String t) {
+        return java.util.Set.of("Zins", "Dividende", "Steuer", "Gebühr", "Umbuchung").contains(t);
     }
 
     private boolean isTaxRelevant(String buchungstyp) {

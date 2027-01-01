@@ -40,6 +40,8 @@ public class WorkspaceService {
     public Path categoriesFile() { return baseDir.resolve("categories.yml"); }
     public Path overridesFile() { return baseDir.resolve("overrides.json"); }
     public Path statusFile() { return baseDir.resolve("status.json"); }
+    public Path convertedClarificationDir() { return convertedDir().resolve("_Klaerung_noetig"); }
+    public Path interpretedClarificationDir() { return interpretedDir().resolve("_Klaerung_noetig"); }
 
     public AppProperties props() { return props; }
 }

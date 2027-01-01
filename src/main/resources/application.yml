@@ -21,5 +21,7 @@ inffin:
   ollama-model: "qwen2.5:7b-instruct"
   ollama-keep-alive: "10m"
   ollama-num-predict: 400
+  ollama-num-predict-extraction: 1200
   ollama-temperature: 0.1
+  ollama-timeout-seconds: 120
   demo-mode: false

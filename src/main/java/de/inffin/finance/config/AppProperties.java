@@ -14,7 +14,9 @@ public class AppProperties {
     private String ollamaModel = "qwen2.5:7b-instruct";
     private String ollamaKeepAlive = "10m";
     private int ollamaNumPredict = 400;
+    private int ollamaNumPredictExtraction = 1200;
     private double ollamaTemperature = 0.1;
+    private int ollamaTimeoutSeconds = 120;
     private boolean demoMode = false;
 
     public String getWorkdir() { return workdir; }
@@ -37,8 +39,12 @@ public class AppProperties {
     public void setOllamaKeepAlive(String ollamaKeepAlive) { this.ollamaKeepAlive = ollamaKeepAlive; }
     public int getOllamaNumPredict() { return ollamaNumPredict; }
     public void setOllamaNumPredict(int ollamaNumPredict) { this.ollamaNumPredict = ollamaNumPredict; }
+    public int getOllamaNumPredictExtraction() { return ollamaNumPredictExtraction; }
+    public void setOllamaNumPredictExtraction(int ollamaNumPredictExtraction) { this.ollamaNumPredictExtraction = ollamaNumPredictExtraction; }
     public double getOllamaTemperature() { return ollamaTemperature; }
     public void setOllamaTemperature(double ollamaTemperature) { this.ollamaTemperature = ollamaTemperature; }
+    public int getOllamaTimeoutSeconds() { return ollamaTimeoutSeconds; }
+    public void setOllamaTimeoutSeconds(int ollamaTimeoutSeconds) { this.ollamaTimeoutSeconds = ollamaTimeoutSeconds; }
     public boolean isDemoMode() { return demoMode; }
     public void setDemoMode(boolean demoMode) { this.demoMode = demoMode; }
 }

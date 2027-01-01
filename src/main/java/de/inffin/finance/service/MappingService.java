@@ -178,6 +178,13 @@ public class MappingService {
     public synchronized ProfileSummary learnFromConfirmation(String pdfText, String fileName,
                                                              String bank, String type, String iban,
                                                              String accountHolder, LocalDate statementDate) {
+        return learnFromConfirmation(pdfText, fileName, bank, type, iban, accountHolder, statementDate, "update");
+    }
+
+    public synchronized ProfileSummary learnFromConfirmation(String pdfText, String fileName,
+                                                             String bank, String type, String iban,
+                                                             String accountHolder, LocalDate statementDate,
+                                                             String learnMode) {
         String normBank = safe(bank);
         String normType = safe(type);
         String normIban = iban == null ? "" : iban.replace(" ", "").toUpperCase(Locale.ROOT);
@@ -187,14 +194,21 @@ public class MappingService {
 
         ObjectNode root = readIndex();
         ArrayNode profiles = root.withArray("profiles");
-        String id = makeId(normBank, typeLabel);
+        String baseId = makeId(normBank, typeLabel);
+        String id = baseId;
         ObjectNode existing = null;
         for (JsonNode n : profiles) {
             if (n.isObject() && id.equals(n.path("id").asText())) { existing = (ObjectNode) n; break; }
         }
+        if ("variant".equalsIgnoreCase(learnMode) && existing != null) {
+            int suffix = 2;
+            while (indexContains(profiles, baseId + "-var" + suffix)) suffix++;
+            id = baseId + "-var" + suffix;
+            existing = null;
+        }
 
         int version = existing == null ? 1 : existing.path("version").asInt(1) + 1;
-        String profileFileName = NameNormalizer.normalizeSegment(normBank) + "_" + NameNormalizer.normalizeSegment(typeLabel) + "_v" + version + ".json";
+        String profileFileName = NameNormalizer.normalizeSegment(id) + "_v" + version + ".json";
 
         ObjectNode profile = mapper.createObjectNode();
         profile.put("id", id);
@@ -249,6 +263,7 @@ public class MappingService {
             for (int i = 0; i < profiles.size(); i++) {
                 JsonNode n = profiles.get(i);
                 if (n.isObject() && id.equals(n.path("id").asText())) {
+                    if (n.has("stats")) profile.set("stats", n.get("stats").deepCopy());
                     profiles.set(i, indexEntryFromProfile(profile));
                     existing = null;
                     break;
@@ -350,6 +365,7 @@ public class MappingService {
         e.put("version", profile.path("version").asInt(1));
         e.put("last_updated", profile.path("last_updated").asText(""));
         e.set("detection", profile.path("detection").deepCopy());
+        if (profile.has("stats") && profile.get("stats").isObject()) e.set("stats", profile.get("stats").deepCopy());
         return e;
     }
 
@@ -359,6 +375,7 @@ public class MappingService {
     }
 
     private ProfileSummary toSummary(JsonNode p) {
+        JsonNode s = p.path("stats");
         return new ProfileSummary(
                 p.path("id").asText(""),
                 p.path("bank").asText(""),
@@ -367,7 +384,13 @@ public class MappingService {
                 p.path("active").asBoolean(true),
                 p.path("path").asText(""),
                 p.path("version").asInt(1),
-                p.path("last_updated").asText("")
+                p.path("last_updated").asText(""),
+                s.path("applied").asInt(0),
+                s.path("success").asInt(0),
+                s.path("clarification").asInt(0),
+                s.path("fail").asInt(0),
+                s.path("lastAction").asText(""),
+                s.path("lastResult").asText("")
         );
     }
 
@@ -427,8 +450,13 @@ public class MappingService {
     }
 
     private void putFieldMapping(ObjectNode fields, String fieldName, String label) {
+        putFieldMapping(fields, fieldName, label, null);
+    }
+
+    private void putFieldMapping(ObjectNode fields, String fieldName, String label, String regex) {
         ObjectNode f = fields.putObject(fieldName);
         if (!isBlank(label)) f.put("label", label);
+        if (!isBlank(regex)) f.put("regex", regex.trim());
     }
 
     private String detectLabelForValue(String text, String value, String... candidates) {
@@ -575,6 +603,173 @@ public class MappingService {
         }
     }
 
+    public synchronized java.util.Optional<String> getProfileJson(String profileId) {
+        ObjectNode root = readIndex();
+        for (JsonNode n : root.withArray("profiles")) {
+            if (n.isObject() && profileId.equals(n.path("id").asText())) {
+                ObjectNode full = loadFullProfile((ObjectNode) n);
+                try { return java.util.Optional.of(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(full)); }
+                catch (Exception e) { return java.util.Optional.empty(); }
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    public synchronized ProfileSummary saveProfileManual(String originalId, String bank, String type, boolean active,
+                                                         String containsAll, String containsAny, String containsNone,
+                                                         String bankLabel, String typeLabel, String ibanLabel, String holderLabel, String dateLabel,
+                                                         String dateFormat,
+                                                         String bankRegex, String typeRegex, String ibanRegex, String holderRegex, String dateRegex) {
+        String normBank = safe(bank);
+        String normType = safe(type);
+        AccountType at = AccountType.fromLabel(normType);
+        String typeLabelNorm = at != null ? at.label() : normType;
+        String id = isBlank(originalId) ? makeId(normBank, typeLabelNorm) : originalId.trim();
+        ObjectNode root = readIndex();
+        ArrayNode profiles = root.withArray("profiles");
+        ObjectNode existing = null;
+        for (JsonNode n : profiles) { if (n.isObject() && id.equals(n.path("id").asText())) { existing = (ObjectNode) n; break; } }
+        int version = existing == null ? 1 : existing.path("version").asInt(1) + 1;
+        String profileFileName = NameNormalizer.normalizeSegment(normBank) + "_" + NameNormalizer.normalizeSegment(typeLabelNorm) + "_v" + version + ".json";
+        ObjectNode profile = mapper.createObjectNode();
+        profile.put("id", id);
+        profile.put("bank", normBank);
+        profile.put("type", typeLabelNorm);
+        profile.put("formatVersion", "v" + version);
+        profile.put("version", version);
+        profile.put("active", active);
+        profile.put("last_updated", Instant.now().toString());
+        profile.put("path", profileFileName);
+        ObjectNode detection = profile.putObject("detection");
+        ArrayNode all = detection.putArray("containsAll");
+        for (String s : splitCsvList(containsAll)) all.add(s);
+        ArrayNode any = detection.putArray("containsAny");
+        for (String s : splitCsvList(containsAny)) any.add(s);
+        ArrayNode none = detection.putArray("containsNone");
+        for (String s : splitCsvList(containsNone)) none.add(s);
+        ObjectNode fields = profile.putObject("fields");
+        putFieldMapping(fields, "bank", firstNonBlank(bankLabel, "Bank"), bankRegex);
+        putFieldMapping(fields, "type", firstNonBlank(typeLabel, "Kontotyp"), typeRegex);
+        putFieldMapping(fields, "iban", firstNonBlank(ibanLabel, "IBAN"), ibanRegex);
+        putFieldMapping(fields, "accountHolder", firstNonBlank(holderLabel, "Kontoinhaber"), holderRegex);
+        putFieldMapping(fields, "statementDate", firstNonBlank(dateLabel, "Erstellt am"), dateRegex);
+        profile.put("dateFormat", isBlank(dateFormat) ? "yyyy-MM-dd|dd.MM.yyyy|dd.MM.yy" : dateFormat.trim());
+        profile.put("notes", "Manuell gespeichert/aktualisiert über UI.");
+        try {
+            Files.createDirectories(workspace.mappingsDir());
+            FileUtil.writeAtomically(workspace.mappingsDir().resolve(profileFileName), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(profile));
+        } catch (IOException e) { throw new RuntimeException(e); }
+        boolean replaced = false;
+        for (int i = 0; i < profiles.size(); i++) {
+            JsonNode n = profiles.get(i);
+            if (n.isObject() && id.equals(n.path("id").asText())) {
+                if (n.has("stats")) profile.set("stats", n.get("stats").deepCopy());
+                profiles.set(i, indexEntryFromProfile(profile));
+                replaced = true; break;
+            }
+        }
+        if (!replaced) profiles.add(indexEntryFromProfile(profile));
+        saveIndex(root);
+        logApplication(id, version, "MANUAL_SAVE", "Profil manuell gespeichert");
+        return toSummary(indexEntryFromProfile(profile));
+    }
+
+    public synchronized DryRunResult dryRunProfile(String profileId, String pdfRelativePath) {
+        try {
+            Path pdf = workspace.baseDir().resolve(pdfRelativePath).normalize();
+            if (!pdf.startsWith(workspace.baseDir()) || !Files.exists(pdf) || !Files.isRegularFile(pdf)) {
+                return new DryRunResult(false, "Datei nicht gefunden: " + pdfRelativePath, "", 0.0, java.util.Map.of(), java.util.List.of());
+            }
+            String text = new de.inffin.finance.service.PdfTextExtractor().extractText(pdf);
+            ObjectNode root = readIndex();
+            ObjectNode profileNode = null;
+            for (JsonNode n : root.withArray("profiles")) {
+                if (n.isObject() && profileId.equals(n.path("id").asText())) { profileNode = loadFullProfile((ObjectNode) n); break; }
+            }
+            if (profileNode == null) return new DryRunResult(false, "Profil nicht gefunden: " + profileId, "", 0.0, java.util.Map.of(), java.util.List.of());
+            ExtractionResult r = extractWithProfile(profileNode, text, pdf.getFileName().toString());
+            java.util.List<String> markers = new java.util.ArrayList<>();
+            JsonNode all = profileNode.path("detection").path("containsAll");
+            String lower = safeLower(text);
+            if (all.isArray()) for (JsonNode n : all) { String needle = n.asText(""); if (!needle.isBlank()) markers.add((lower.contains(needle.toLowerCase(Locale.ROOT)) ? "✓ " : "✗ ") + needle); }
+            JsonNode none = profileNode.path("detection").path("containsNone");
+            if (none.isArray()) for (JsonNode n : none) { String needle = n.asText(""); if (!needle.isBlank()) markers.add((!lower.contains(needle.toLowerCase(Locale.ROOT)) ? "✓ nicht vorhanden: " : "✗ unerwartet vorhanden: ") + needle); }
+            return new DryRunResult(metaComplete(r.metadata()), r.reason(), r.profileId(), r.confidence(), r.recognizedFields(), markers);
+        } catch (Exception e) {
+            return new DryRunResult(false, "Dry-Run fehlgeschlagen: " + e.getClass().getSimpleName() + ": " + (e.getMessage()==null?"":e.getMessage()), profileId, 0.0, java.util.Map.of(), java.util.List.of());
+        }
+    }
+
+    private java.util.List<String> splitCsvList(String s) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (s == null) return out;
+        for (String part : s.split("[\\n,;]")) {
+            String t = part.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private String firstNonBlank(String... vals) {
+        if (vals == null) return "";
+        for (String v : vals) if (v != null && !v.isBlank()) return v.trim();
+        return "";
+    }
+
+    public synchronized void learnConversionHints(String bank, String type, String pdfText) {
+        if (isBlank(bank) || isBlank(type) || isBlank(pdfText)) return;
+        String id = makeId(bank, type);
+        ObjectNode root = readIndex();
+        ArrayNode profiles = root.withArray("profiles");
+        for (JsonNode n : profiles) {
+            if (!n.isObject() || !id.equals(n.path("id").asText())) continue;
+            ObjectNode idx = (ObjectNode) n;
+            ObjectNode full = loadFullProfile(idx);
+            ObjectNode conv = full.has("conversion") && full.get("conversion").isObject() ? (ObjectNode) full.get("conversion") : full.putObject("conversion");
+            ArrayNode any = conv.has("containsAny") && conv.get("containsAny").isArray() ? (ArrayNode) conv.get("containsAny") : conv.putArray("containsAny");
+            String lower = safeLower(pdfText);
+            for (String marker : java.util.List.of("Buchung", "Umsatz", "Valuta", "Saldo", "IBAN", "Depot", "ISIN", "Bestand", "Stueck", "Kurs")) {
+                if (lower.contains(marker.toLowerCase(Locale.ROOT)) && !arrayContains(any, marker)) any.add(marker);
+            }
+            conv.put("lastLearned", Instant.now().toString());
+            try {
+                String path = full.path("path").asText(idx.path("path").asText(""));
+                if (!path.isBlank()) {
+                    FileUtil.writeAtomically(workspace.mappingsDir().resolve(path), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(full));
+                }
+                idx.set("conversion", conv.deepCopy());
+                saveIndex(root);
+                logApplication(id, full.path("version").asInt(1), "LEARNED_CONVERSION_HINTS", "Konvertierungsmarker aktualisiert");
+            } catch (Exception ignored) {}
+            return;
+        }
+    }
+
+    private boolean arrayContains(ArrayNode arr, String value) {
+        for (JsonNode n : arr) if (value.equalsIgnoreCase(n.asText(""))) return true;
+        return false;
+    }
+
+    public synchronized String getConversionHints(String bank, String type) {
+        if (isBlank(bank) || isBlank(type)) return "";
+        String id = makeId(bank, type);
+        ObjectNode root = readIndex();
+        for (JsonNode n : root.withArray("profiles")) {
+            if (!n.isObject() || !id.equals(n.path("id").asText())) continue;
+            ObjectNode full = loadFullProfile((ObjectNode) n);
+            JsonNode conv = full.path("conversion").path("containsAny");
+            if (conv.isArray()) {
+                java.util.List<String> out = new java.util.ArrayList<>();
+                for (JsonNode m : conv) if (!m.asText("").isBlank()) out.add(m.asText(""));
+                return String.join(", ", out);
+            }
+        }
+        return "";
+    }
+
+    public record DryRunResult(boolean complete, String reason, String profileId, double confidence,
+                               java.util.Map<String, String> recognizedFields, java.util.List<String> markerChecks) {}
+
     private synchronized void logApplication(String profileId, int version, String action, String result) {
         try {
             Files.createDirectories(workspace.mappingsDir());
@@ -586,8 +781,42 @@ public class MappingService {
             Path p = workspace.mappingLogFile();
             String existing = Files.exists(p) ? Files.readString(p) : "";
             FileUtil.writeAtomically(p, existing + line + System.lineSeparator());
+            updateProfileStats(profileId, action, result);
         } catch (Exception e) {
             log.warn("Mapping-Log konnte nicht geschrieben werden: {}", e.toString());
+        }
+    }
+
+    private void updateProfileStats(String profileId, String action, String result) {
+        if (profileId == null || profileId.isBlank() || "-".equals(profileId)) return;
+        try {
+            ObjectNode root = readIndex();
+            ArrayNode profiles = root.withArray("profiles");
+            boolean changed = false;
+            for (JsonNode n : profiles) {
+                if (!n.isObject() || !profileId.equals(n.path("id").asText())) continue;
+                ObjectNode p = (ObjectNode) n;
+                ObjectNode stats = p.has("stats") && p.get("stats").isObject() ? (ObjectNode) p.get("stats") : p.putObject("stats");
+                if ("APPLIED".equals(action)) {
+                    stats.put("applied", stats.path("applied").asInt(0) + 1);
+                    if ("OK".equalsIgnoreCase(result)) stats.put("success", stats.path("success").asInt(0) + 1);
+                    else stats.put("clarification", stats.path("clarification").asInt(0) + 1);
+                } else if ("LEARNED".equals(action) || "MANUAL_SAVE".equals(action)) {
+                    stats.put("learned", stats.path("learned").asInt(0) + 1);
+                } else if ("DELETED".equals(action) || "DEACTIVATED".equals(action) || "ACTIVATED".equals(action)) {
+                    // no counters
+                } else if ("FAILED".equals(action)) {
+                    stats.put("fail", stats.path("fail").asInt(0) + 1);
+                }
+                stats.put("lastAction", safe(action));
+                stats.put("lastResult", safe(result));
+                stats.put("lastUsed", Instant.now().toString());
+                changed = true;
+                break;
+            }
+            if (changed) saveIndex(root);
+        } catch (Exception e) {
+            // Stats sind optional; Kernfunktion darf nicht scheitern
         }
     }
 
@@ -637,5 +866,7 @@ public class MappingService {
     public record ExtractionResult(DocumentMetadata metadata, double confidence, String profileId, Integer profileVersion,
                                    Map<String, String> recognizedFields, String reason) {}
     public record ProfileSummary(String id, String bank, String type, String formatVersion, boolean active,
-                                 String path, int version, String lastUpdated) {}
+                                 String path, int version, String lastUpdated,
+                                 int applied, int success, int clarification, int fail,
+                                 String lastAction, String lastResult) {}
 }

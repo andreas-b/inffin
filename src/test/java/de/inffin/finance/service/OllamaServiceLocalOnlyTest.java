@@ -47,6 +47,38 @@ class OllamaServiceLocalOnlyTest {
     }
 
     @Test
+    void extractMetadataReportsHttpErrorDetail() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/generate", exchange -> {
+            byte[] bytes = "{\"error\":\"model 'missing-model' not found\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(404, bytes.length);
+            try (var os = exchange.getResponseBody()) { os.write(bytes); }
+        });
+        server.start();
+        try {
+            AppProperties props = new AppProperties();
+            props.setOllamaEndpoint("http://127.0.0.1:" + server.getAddress().getPort());
+            props.setOllamaModel("missing-model");
+            OllamaService service = new OllamaService(props);
+
+            var ex = service.extractMetadataFromDocument("Bank: Demo Bank\nIBAN: DE00111122223333444455\nErstellt am: 2026-03-31", "test.pdf");
+            assertFalse(ex.ok());
+            assertTrue(ex.error().contains("HTTP 404"), ex.error());
+            assertTrue(ex.error().contains("model 'missing-model' not found"), ex.error());
+            assertFalse(ex.error().equals("Ollama-Extraktion fehlgeschlagen: IllegalStateException"), ex.error());
+
+            var val = service.validateMetadata("Bank: Demo Bank\nIBAN: DE00111122223333444455", "test.pdf",
+                    "Demo Bank", "Giro", "DE00111122223333444455", "Max Mustermann", "2026-03-31");
+            assertFalse(val.ok());
+            assertTrue(val.error().contains("HTTP 404"), val.error());
+            assertTrue(val.error().contains("model 'missing-model' not found"), val.error());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void localOllamaClassificationIsValidated() throws Exception {
         String[] nextResponse = {"""
                 {"kategorie_haupt":"Versorger","kategorie_unter":"Strom","buchungstyp":"Ausgabe","gegenpartei_normalisiert":"Stadtwerke","konfidenz":0.9,"begruendung":"Stromabschlag"}
