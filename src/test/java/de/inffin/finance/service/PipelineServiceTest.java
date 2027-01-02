@@ -11,6 +11,7 @@ import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,6 +49,12 @@ class PipelineServiceTest {
         PipelineService.PipelineRunSummary summary = pipeline.runPipeline("test");
         assertTrue(summary.accepted());
         assertEquals(3, summary.processed());
+        Map<String, String> salary = interpretedBookingForDescription(workspace.interpretedDir(), "Gehalt Maerz");
+        assertEquals("Demo Bank", salary.get("bank"), "Bank muss aus Metadaten oder Sorted-Pfad übernommen werden");
+        assertEquals("Arbeitgeber GmbH", salary.get("gegenpartei_raw"),
+                "GegenkontoName muss als Gegenpartei erhalten bleiben");
+        assertNotEquals(salary.get("beschreibung_raw"), salary.get("gegenpartei_normalisiert"),
+                "Die Gegenpartei darf nicht pauschal aus der Beschreibung kopiert werden");
 
         // Input should be moved
         try (Stream<Path> in = Files.list(workspace.inputDir())) {
@@ -122,6 +129,62 @@ class PipelineServiceTest {
             assertTrue(Files.exists(converted), "Expected a booking CSV for the sorted Giro statement");
             assertTrue(Files.readString(converted).contains(";Giro;"),
                     "The converted schema must use the validated type from the Sorted path");
+        }
+    }
+
+    @Test
+    void depotHoldingsAndCashBalancesAreBothConvertedWhenSortedAsGiro() throws Exception {
+        try (MockOllama mock = new MockOllama()) {
+            AppProperties props = new AppProperties();
+            props.setWorkdir(tempDir.toString());
+            props.setDemoMode(false);
+            props.setOllamaEndpoint(mock.endpoint());
+            props.setOllamaModel("mock");
+            WorkspaceService workspace = new WorkspaceService(props);
+            workspace.init();
+
+            Path sortedPdf = workspace.sortedDir()
+                    .resolve("Demo_Bank/Giro/DE00111122223333444455_Max_Mustermann/mixed.pdf");
+            SyntheticPdf.write(sortedPdf, List.of(
+                    "Kontotyp: Giro",
+                    "IBAN: DE00111122223333444455",
+                    "Kontoinhaber: Max Mustermann",
+                    "Erstellt am: 2026-03-31",
+                    "---BESTAENDE---",
+                    "Valuta_Datum;ISIN;Wertpapiername;Stueckzahl;Kurs;Kursdatum;Marktwert;Waehrung",
+                    "2026-03-31;IE00B3RBWM25;Vanguard ETF;2;120.50;2026-03-31;241.00;EUR",
+                    "---ENDE---",
+                    "---BUCHUNGEN---",
+                    "Buchungsdatum;Wertstellung;Buchungsart;Beschreibung;Gegenkonto;GegenkontoName;Betrag;Richtung;Saldo;Referenz",
+                    "2026-03-15;2026-03-15;SEPA;Synthetische Einzahlung;;Eigentümer;50.00;Haben;500.00;R001",
+                    "---ENDE---"
+            ));
+
+            MappingService mappingService = new MappingService(workspace);
+            PipelineService pipeline = new PipelineService(workspace, new PdfTextExtractor(),
+                    new MetadataExtractor(mappingService), new StatusStore(), new OllamaService(props),
+                    new OverridesService(workspace), mappingService);
+            pipeline.runPipeline("mixed-depot-balance-test");
+
+            Path convertedDir = workspace.convertedDir()
+                    .resolve(workspace.sortedDir().relativize(sortedPdf)).getParent();
+            Path holdings = convertedDir.resolve("mixed_bestaende.csv");
+            Path balanceHistory = convertedDir.resolve("mixed.csv");
+            assertTrue(Files.exists(holdings), "Depotpositionen müssen trotz Giro-Sortierpfad erfasst werden");
+            assertTrue(Files.readString(holdings).contains("IE00B3RBWM25"));
+            assertTrue(Files.exists(balanceHistory), "Kontosalden müssen zusätzlich zu Depotdaten erfasst werden");
+            assertTrue(Files.readString(balanceHistory).contains(";Demo Bank;"),
+                    "Bank muss bei fehlendem PDF-Feld aus dem Sorted-Pfad übernommen werden");
+            assertTrue(Files.readString(balanceHistory).contains(";Verrechnungskonto;"));
+            assertTrue(Files.readString(balanceHistory).contains(";500.00;"),
+                    "Der Saldo nach einer Buchung muss für die zeitliche Kontostandsauswertung erhalten bleiben");
+            Path interpretedBalanceHistory = workspace.interpretedDir()
+                    .resolve(workspace.sortedDir().relativize(sortedPdf)).getParent().resolve("mixed.csv");
+            assertTrue(Files.readString(interpretedBalanceHistory).contains(";saldo_nach_buchung;"));
+            assertTrue(Files.readString(interpretedBalanceHistory).contains(";500.00;"),
+                    "Der Kontostand muss bis in die Auswertungsdaten übernommen werden");
+            assertEquals(1, mock.depotExtractions());
+            assertEquals(1, mock.bookingExtractions());
         }
     }
 
@@ -230,5 +293,24 @@ class PipelineServiceTest {
             }
         }
         throw new AssertionError("No CSV row contains " + needle);
+    }
+
+    private Map<String, String> interpretedBookingForDescription(Path dir, String description) throws Exception {
+        try (Stream<Path> files = Files.walk(dir)) {
+            for (Path csv : files.filter(Files::isRegularFile)
+                    .filter(p -> p.toString().endsWith(".csv"))
+                    .filter(p -> !p.getFileName().toString().endsWith("_bestaende.csv"))
+                    .filter(p -> !p.getFileName().toString().endsWith("_umsaetze.csv"))
+                    .toList()) {
+                try (Reader reader = Files.newBufferedReader(csv);
+                     CSVParser parser = CSVFormat.DEFAULT.builder().setDelimiter(';')
+                             .setHeader().setSkipHeaderRecord(true).build().parse(reader)) {
+                    for (CSVRecord row : parser) {
+                        if (row.get("beschreibung_raw").contains(description)) return row.toMap();
+                    }
+                }
+            }
+        }
+        throw new AssertionError("No interpreted booking contains " + description);
     }
 }

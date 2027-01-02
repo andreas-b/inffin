@@ -3,6 +3,9 @@ package de.inffin.finance.service;
 import de.inffin.finance.config.AppProperties;
 import de.inffin.finance.model.AccountType;
 import de.inffin.finance.model.DocumentMetadata;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -123,6 +126,84 @@ class MappingServiceTest {
         assertTrue(mapping.listProfiles().isEmpty());
         MappingService.ExtractionResult afterDelete = mapping.extract(SYNTHETIC_PDF_TEXT, "e.pdf");
         assertNull(afterDelete.profileId());
+    }
+
+    @Test
+    void sameBankAndLayoutReuseOneProfileEvenWhenVariantWasRequested() throws Exception {
+        WorkspaceService ws = workspace();
+        MappingService mapping = new MappingService(ws);
+        mapping.learnFromConfirmation(SYNTHETIC_PDF_TEXT, "first.pdf", "Demo Bank", "Giro",
+                "DE00111122223333444455", "Max Mustermann", LocalDate.of(2026, 3, 31));
+        String sameLayoutOtherAccount = SYNTHETIC_PDF_TEXT
+                .replace("Giro", "Tagesgeld")
+                .replace("DE00111122223333444455", "DE00999988887777666655")
+                .replace("Max Mustermann", "Erika Musterfrau");
+
+        MappingService.ProfileSummary updated = mapping.learnFromConfirmation(sameLayoutOtherAccount,
+                "second.pdf", "Demo Bank", "Tagesgeld", "DE00999988887777666655",
+                "Erika Musterfrau", LocalDate.of(2026, 3, 31), "variant");
+
+        assertEquals(1, mapping.listProfiles().size(),
+                "Ein unverändertes Bankformat soll kein separates Profil pro Konto erzeugen");
+        assertEquals(2, updated.version());
+        MappingService.ExtractionResult result = mapping.extract(sameLayoutOtherAccount, "next.pdf");
+        assertEquals("Demo Bank", result.metadata().bank());
+        assertEquals(AccountType.TAGESGELD, result.metadata().type());
+    }
+
+    @Test
+    void changedStatementLayoutCreatesASeparateMappingVariant() throws Exception {
+        WorkspaceService ws = workspace();
+        MappingService mapping = new MappingService(ws);
+        mapping.learnFromConfirmation(SYNTHETIC_PDF_TEXT, "first.pdf", "Demo Bank", "Giro",
+                "DE00111122223333444455", "Max Mustermann", LocalDate.of(2026, 3, 31));
+        String changedLayout = SYNTHETIC_PDF_TEXT
+                .replace(";Saldo;Referenz", ";Gebuehren");
+
+        mapping.learnFromConfirmation(changedLayout, "different-layout.pdf", "Demo Bank", "Giro",
+                "DE00111122223333444455", "Max Mustermann", LocalDate.of(2026, 3, 31));
+
+        assertEquals(2, mapping.listProfiles().size(),
+                "Ein geändertes Tabellenformat muss als separate Variante erhalten bleiben");
+    }
+
+    @Test
+    void listingProfilesConsolidatesLegacyDuplicatesWithTheSameLearnedFormat() throws Exception {
+        WorkspaceService ws = workspace();
+        MappingService mapping = new MappingService(ws);
+        MappingService.ProfileSummary original = mapping.learnFromConfirmation(SYNTHETIC_PDF_TEXT,
+                "first.pdf", "Demo Bank", "Giro", "DE00111122223333444455",
+                "Max Mustermann", LocalDate.of(2026, 3, 31));
+
+        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectNode index = (ObjectNode) objectMapper.readTree(Files.readString(ws.mappingIndexFile()));
+        ArrayNode profiles = (ArrayNode) index.get("profiles");
+        ObjectNode originalEntry = (ObjectNode) profiles.get(0);
+        originalEntry.remove("layoutSignature");
+        Path originalProfilePath = ws.mappingsDir().resolve(original.path());
+        ObjectNode originalProfile = (ObjectNode) objectMapper.readTree(Files.readString(originalProfilePath));
+        originalProfile.remove("layoutSignature");
+        Files.writeString(originalProfilePath, objectMapper.writerWithDefaultPrettyPrinter()
+                .writeValueAsString(originalProfile));
+
+        String duplicateId = "demo_bank-giro-legacy-duplicate";
+        String duplicatePath = duplicateId + "_v1.json";
+        ObjectNode duplicateProfile = originalProfile.deepCopy();
+        duplicateProfile.put("id", duplicateId);
+        duplicateProfile.put("path", duplicatePath);
+        ObjectNode duplicateEntry = originalEntry.deepCopy();
+        duplicateEntry.put("id", duplicateId);
+        duplicateEntry.put("path", duplicatePath);
+        profiles.add(duplicateEntry);
+        Files.writeString(ws.mappingsDir().resolve(duplicatePath),
+                objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(duplicateProfile));
+        Files.writeString(ws.mappingIndexFile(),
+                objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(index));
+
+        assertEquals(1, mapping.listProfiles().size());
+        assertFalse(Files.exists(ws.mappingsDir().resolve(duplicatePath)));
+        assertEquals(1, ((ArrayNode) objectMapper.readTree(Files.readString(ws.mappingIndexFile()))
+                .path("profiles")).size());
     }
 
     @Test

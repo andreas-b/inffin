@@ -58,6 +58,7 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-M4L-004 | MappingServiceTest#profileVersionIncrementsOnUpdateAndCanBeDisabledDeleted |
 | REQ-M4L-005 | MappingServiceTest#lowConfidenceOrUnknownLeadsToClarification, MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation |
 | REQ-M4L-006 | MappingServiceTest#applicationLogContainsNoRawFinancialData, MappingServiceTest#learnsProfileFromConfirmationAndAppliesItAgain |
+| REQ-M4L-010 | MappingServiceTest#sameBankAndLayoutReuseOneProfileEvenWhenVariantWasRequested, MappingServiceTest#changedStatementLayoutCreatesASeparateMappingVariant, MappingServiceTest#listingProfilesConsolidatesLegacyDuplicatesWithTheSameLearnedFormat |
 | REQ-OFF-001 | OllamaServiceLocalOnlyTest#onlyLocalEndpointsAreAllowed, LocalOnlyConfigTest#outboundNetworkCodeIsRestrictedToLocalOllamaService |
 | REQ-OFF-002 | OllamaServiceLocalOnlyTest#externalEndpointIsBlockedWithoutNetworkCall, LocalOnlyConfigTest#outboundNetworkCodeIsRestrictedToLocalOllamaService |
 | REQ-OFF-003 | LocalOnlyConfigTest#serverAndOllamaAreBoundToLocalhostOnly |
@@ -96,13 +97,14 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST2-010 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST2-011 | MappingPipelineIntegrationTest#unknownPdfWithoutMapping_usesOllamaToCreateMappingAndSortsAfterValidation, PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST2-012 | MappingPipelineIntegrationTest#clarificationRetry_usesOllamaAgainAndSortsAfterFailure |
-| REQ-ST3-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#sortedGiroTypeControlsConversionWhenPdfMetadataClaimsDepot |
+| REQ-ST3-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#sortedGiroTypeControlsConversionWhenPdfMetadataClaimsDepot, PipelineServiceTest#depotHoldingsAndCashBalancesAreBothConvertedWhenSortedAsGiro |
 | REQ-ST3-002 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST3-003 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-ST3-004 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#emptyBookingExtractionWritesHeaderOnlyCsv |
+| REQ-ST3-004 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#emptyBookingExtractionWritesHeaderOnlyCsv, PipelineServiceTest#depotHoldingsAndCashBalancesAreBothConvertedWhenSortedAsGiro |
 | REQ-ST3-005 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
-| REQ-ST3-006 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#sortedGiroTypeControlsConversionWhenPdfMetadataClaimsDepot |
+| REQ-ST3-006 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted, PipelineServiceTest#sortedGiroTypeControlsConversionWhenPdfMetadataClaimsDepot, PipelineServiceTest#depotHoldingsAndCashBalancesAreBothConvertedWhenSortedAsGiro |
 | REQ-ST3-007 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
+| REQ-ST3-008 | PipelineServiceTest#depotHoldingsAndCashBalancesAreBothConvertedWhenSortedAsGiro |
 | REQ-ST4-001 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST4-002 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
 | REQ-ST4-003 | PipelineServiceTest#demoEndToEndCreatesSortedConvertedAndInterpreted |
@@ -115,10 +117,11 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-ST4-011 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
 | REQ-ST4-012 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, AnalysisBalancesTest#depotForecastNetsFeesAndTaxesAndIncludesTransactionOnlyAccounts |
 | REQ-ST4-013 | WebUiIntegrationTest#analysisRendersThreeDistinctChartsAndLocalOllamaStatus, AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts |
+| REQ-ST4-014 | AnalysisBalancesTest#legacyCsvUsesBankNameFromItsStagePathWhenBankColumnIsBlank |
 | REQ-TEST-001 | LocalOnlyConfigTest#logsAndTestFixturesContainNoRealFinancialData |
 | REQ-TEST-002 | LocalOnlyConfigTest#logsAndTestFixturesContainNoRealFinancialData |
 | REQ-UI-001 | WebUiIntegrationTest#dashboardLoads, WebUiIntegrationTest#invalidPdfIsMarkedAsClarification |
-| REQ-UI-002 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
+| REQ-UI-002 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable, WebUiIntegrationTest#csvViewShowsHeadersForEmptyFilesAndExplainsMissingRows |
 | REQ-UI-003 | WebUiIntegrationTest#analysisPeriodFilterLimitsBookings, WebUiIntegrationTest#analysisSupportsKontoTypKategorieGegenparteiFilter |
 | REQ-UI-004 | WebUiIntegrationTest#categoriesPageSupportsProposeAndConsolidation, WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable |
 | REQ-UI-005 | LocalOnlyConfigTest#templatesAndStaticAssetsHaveNoExternalRuntimeDependencies |
@@ -134,6 +137,8 @@ Die Zuordnung wird durch `SpecCoverageTest` geprüft (Existenz der REQ-IDs und d
 | REQ-UI-015 | WebUiIntegrationTest#invalidCustomPeriodShowsValidationAndExportCarriesPeriod |
 | REQ-UI-016 | WebUiIntegrationTest#analysisPeriodFilterLimitsBookings |
 | REQ-UI-017 | WebUiIntegrationTest#invalidCustomPeriodShowsValidationAndExportCarriesPeriod |
+| REQ-UI-018 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable, AnalysisBalancesTest#analysisUsesLatestDepotPositionAndDoesNotSumHistoricalSnapshots |
+| REQ-UI-019 | WebUiIntegrationTest#csvViewShowsHeadersForEmptyFilesAndExplainsMissingRows |
 | REQ-ZINS-001 | AnalysisBalancesTest#manualRateChangesAreShownSegmentedAndRetroactively |
 | REQ-ZINS-002 | WebUiIntegrationTest#rebuildCsvViewOverridesAndLocalChatErrorAreAvailable, AnalysisBalancesTest#manualRateChangesAreShownSegmentedAndRetroactively |
 | REQ-ZINS-003 | AnalysisBalancesTest#interpretedSaldoDrivesInterestWealthAndForecasts, AnalysisBalancesTest#manualRateChangesAreShownSegmentedAndRetroactively |

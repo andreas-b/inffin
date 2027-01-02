@@ -87,6 +87,7 @@
 - **REQ-ST3-005:** Alle buchungs-/positionsrelevanten Inhalte werden übernommen. Nicht zuordenbare Inhalte werden nicht verworfen, sondern in `rohdaten`/`extraktionshinweis` erhalten.
 - **REQ-ST3-006:** Typspezifische Schemas sind erlaubt.
 - **REQ-ST3-007:** Herkunft pro Zeile: `datensatz_id`, `quelle_datei`, `quellseite` (falls ermittelbar), `extraktionshinweis`.
+- **REQ-ST3-008 (Depot und Verrechnungskonto):** Wenn ein Depotauszug zusätzlich eine erkennbare Verrechnungskonto-Buchungstabelle mit laufendem Saldo enthält, werden Depotpositionen/-umsätze und der zeitliche Kontosaldo getrennt erfasst. Depotpositionen dürfen nicht anstelle der Saldenhistorie oder umgekehrt ausgegeben werden.
 
 **Schema Stufe 3 (verbindlicher v1-Ausgangspunkt):**
 
@@ -125,6 +126,7 @@ gemeinsame Spalten + `buchungsdatum;wertstellungsdatum;buchungsart;beschreibung;
   - `Depot`: prognostizierte Renditeannahme auf Basis historischer lokaler Daten (z. B. Dividenden, Zinsen, realisierte Gewinne/Verluste, Gebühren/Steuern) als annualisierte Rendite auf den aktuellen Depotwert; keine Kursprognose.
   - Die Ermittlung darf regelbasiert und/oder durch lokales LLM unterstützt werden (LLM nur lokal). Quelle (`regel`/`llm`/`manuell`), Annahme und Vertrauensgrad werden gespeichert.
 - **REQ-ST4-013 (Prognose-Transparenz):** Jede Prognose zeigt Datenbasis (Zeitraum), verwendeten Satz, Formel/Annahme, Konfidenz und Ausschlüsse (z. B. keine Kursprognose).
+- **REQ-ST4-014 (Bank-Fallback):** Bei der Auswertung und CSV-Ansicht wird ein leeres Bankfeld aus dem Bank-Verzeichnis der gespiegelten `Converted/`- bzw. `Interpreted/`-Pfadstruktur ergänzt, ohne die CSV-Datei zu verändern.
 
 **Kanonisches Interpreted-Schema (v1):**
 
@@ -147,6 +149,7 @@ Hinweis: `saldo_nach_buchung` ist die Saldenbasis für Gesamtvermögen, Vermöge
 - **REQ-M4L-004 (Versionierung/Kontrolle):** Profile sind lokal versioniert, einsehbar, deaktivierbar, löschbar und optional lokal exportierbar. Fehlerhafte Lernstände können zurückgesetzt werden.
 - **REQ-M4L-005 (Konfidenz & Fallback):** Jede Extraktion liefert eine Konfidenz. Bei niedriger Konfidenz oder Validierungsfehlern wird kein falsches Einsortieren/Zuordnen vorgenommen, sondern „Klärung nötig“ ausgelöst.
 - **REQ-M4L-006 (Nachvollziehbarkeit/Tests):** Jede Anwendung eines Profils wird lokal protokolliert (Profil/Version, ohne Rohdaten). Für Tests werden nur anonymisierte/synthetische Fixtures verwendet; Echtdaten bleiben lokal.
+- **REQ-M4L-010 (Wiederverwendung gleicher Formate):** Für dieselbe Bank werden Bestätigungen mit gleichem PDF-Tabellenlayout in einem Mapping-Profil weiterentwickelt. Ein separates Formatprofil wird nur bei abweichender Layout-Signatur angelegt; identische Bestandsprofile werden beim Lernen zusammengeführt.
 
 ## 5. Kategorien & manuelle Korrekturen
 
@@ -183,6 +186,8 @@ Hinweis: `saldo_nach_buchung` ist die Saldenbasis für Gesamtvermögen, Vermöge
   - `Letzte 12 Monate` als Klickliste (rollierend, 12 einzelne Monate), jeder Monat separat auswählbar.
   - `Gesamt` (ohne Datumsfilter).
 - **REQ-UI-017 (Zeitraum-Transparenz):** Der aktive Zeitraum wird prominent angezeigt (z. B. „Zeitraum: 01.01.2026–31.12.2026“ bzw. Monatsname/Jahr) und bei Exporten mitgeführt.
+- **REQ-UI-018 (Depotbestand):** Die Auswertung zeigt Depotpositionen des neuesten erkannten Stichtags je Konto und Wertpapier einschließlich Bank, ISIN, Bestand, Kurs und Marktwert.
+- **REQ-UI-019 (Leere CSV-Ansicht):** CSV-Dateien ohne Datensätze zeigen weiterhin den Header und einen Hinweis statt einer scheinbar leeren Tabelle.
 - **REQ-AN-001 (Filtersemantik):** Der Zeitraumfilter wirkt einheitlich auf Einnahmen, Ausgaben, Netto, Kategorien, Gegenparteien, Zins-/Kapitalerträge, Buchungslisten und Depot-Umsätze. Depot-Bestände sind stichtagsbezogen und werden nicht als Umsatzzeitraum gefiltert (in der UI entsprechend gekennzeichnet).
 
 ## 6a. Zinsen (manuelle Historie, rückwirkend)

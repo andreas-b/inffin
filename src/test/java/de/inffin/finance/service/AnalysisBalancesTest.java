@@ -149,6 +149,44 @@ class AnalysisBalancesTest {
                 "Depot-Umsatzkonten müssen auch ohne zugehörige Position in der Prognose erscheinen");
     }
 
+    @Test
+    void analysisUsesLatestDepotPositionAndDoesNotSumHistoricalSnapshots() throws Exception {
+        AppProperties props = new AppProperties();
+        props.setWorkdir(tempDir.toString());
+        WorkspaceService workspace = new WorkspaceService(props);
+        workspace.init();
+        Files.createDirectories(workspace.interpretedDir());
+        Files.writeString(workspace.interpretedDir().resolve("depot_bestaende.csv"),
+                "bank;kontotyp;iban;kontoinhaber;stichtag;isin;wertpapiername;marktwert\n"
+                        + "Demo Bank;Depot;DE00111122223333444455;Max Mustermann;2026-01-31;"
+                        + "IE00B3RBWM25;Vanguard ETF;100.00\n"
+                        + "Demo Bank;Depot;DE00111122223333444455;Max Mustermann;2026-02-28;"
+                        + "IE00B3RBWM25;Vanguard ETF;125.00\n");
+
+        AnalysisService analysis = new AnalysisService(workspace, new OverridesService(workspace));
+
+        assertEquals(1, analysis.currentDepotHoldings().size());
+        assertEquals("2026-02-28", analysis.currentDepotHoldings().get(0).get("stichtag"));
+        assertEquals(125.00, analysis.summarize(null, null).depotValue(), 0.01,
+                "Depotwert soll die jüngste Wertpapierposition und nicht alle historischen Snapshots summieren");
+    }
+
+    @Test
+    void legacyCsvUsesBankNameFromItsStagePathWhenBankColumnIsBlank() throws Exception {
+        AppProperties props = new AppProperties();
+        props.setWorkdir(tempDir.toString());
+        WorkspaceService workspace = new WorkspaceService(props);
+        workspace.init();
+        Path csv = workspace.interpretedDir()
+                .resolve("Demo_Bank/Giro/DE00111122223333444455_Max_Mustermann/legacy.csv");
+        Files.createDirectories(csv.getParent());
+        Files.writeString(csv, "bank;iban;beschreibung_raw\n;DE00111122223333444455;Gehalt\n");
+
+        AnalysisService analysis = new AnalysisService(workspace, new OverridesService(workspace));
+
+        assertEquals("Demo Bank", analysis.readCsvTable(csv).rows().get(0).get("bank"));
+    }
+
     private Path findCsv(Path dir, String excludeSuffix) throws Exception {
         try (Stream<Path> s = Files.walk(dir)) {
             return s.filter(Files::isRegularFile)
