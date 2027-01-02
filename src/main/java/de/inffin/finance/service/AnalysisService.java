@@ -56,7 +56,8 @@ public class AnalysisService {
         Map<String, LocalDate> latestDates = new HashMap<>();
         for (Map<String, String> row : readInterpretedDepotBestand()) {
             String position = firstNonBlank(row.get("isin"), row.get("wertpapiername"));
-            if (position.isBlank()) continue;
+            if (position.isBlank() && row.getOrDefault("marktwert", "").isBlank()) continue;
+            if (position.isBlank()) position = "_unbekannte_position_";
             String key = accountKey(row) + "|" + position;
             LocalDate date = parseDate(firstNonBlank(row.get("stichtag"), row.get("auszugsdatum")));
             LocalDate previousDate = latestDates.get(key);
