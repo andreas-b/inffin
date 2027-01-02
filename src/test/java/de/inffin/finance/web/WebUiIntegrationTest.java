@@ -272,6 +272,10 @@ class WebUiIntegrationTest {
         mockMvc.perform(get("/view").param("path", relative))
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("datensatz_id")));
+        mockMvc.perform(get("/analysis"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("Depotbestand (letzter erkannter Stichtag)")))
+                .andExpect(content().string(containsString("Vanguard FTSE All-World")));
 
         // Buchungs-Override + Rebuild wendet Override vorrangig an (REQ-CAT-004/005/008)
         Path bookingCsvPath = Files.walk(workspace.interpretedDir())
@@ -303,6 +307,19 @@ class WebUiIntegrationTest {
         mockMvc.perform(post("/analysis/ask").param("preset", "gesamt").param("question", "Zusammenfassung?"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(flash().attribute("llmAnswer", containsString("Mock-Antwort")));
+    }
+
+    @Test
+    void csvViewShowsHeadersForEmptyFilesAndExplainsMissingRows() throws Exception {
+        Path csv = workspace.interpretedDir().resolve("empty_export.csv");
+        Files.writeString(csv, "datensatz_id;bank;saldo_nach_buchung\n");
+        String relative = workspace.baseDir().relativize(csv).toString().replace('\\', '/');
+
+        mockMvc.perform(get("/view").param("path", relative))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("datensatz_id")))
+                .andExpect(content().string(containsString("saldo_nach_buchung")))
+                .andExpect(content().string(containsString("CSV enthält den Header, aber noch keine Datensätze.")));
     }
 
     private long countFiles(Path dir, String suffix) throws Exception {

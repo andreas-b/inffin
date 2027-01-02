@@ -51,6 +51,29 @@ public class AnalysisService {
                 .collect(Collectors.toList());
     }
 
+    public List<Map<String, String>> currentDepotHoldings() {
+        Map<String, Map<String, String>> latest = new LinkedHashMap<>();
+        Map<String, LocalDate> latestDates = new HashMap<>();
+        for (Map<String, String> row : readInterpretedDepotBestand()) {
+            String position = firstNonBlank(row.get("isin"), row.get("wertpapiername"));
+            if (position.isBlank()) continue;
+            String key = accountKey(row) + "|" + position;
+            LocalDate date = parseDate(firstNonBlank(row.get("stichtag"), row.get("auszugsdatum")));
+            LocalDate previousDate = latestDates.get(key);
+            if (!latest.containsKey(key) || (date != null && (previousDate == null || !date.isBefore(previousDate)))) {
+                latest.put(key, row);
+                if (date != null) latestDates.put(key, date);
+            }
+        }
+        return latest.values().stream()
+                .sorted(Comparator.comparing((Map<String, String> row) -> row.getOrDefault("bank", ""),
+                                String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(row -> row.getOrDefault("iban", ""))
+                        .thenComparing(row -> row.getOrDefault("wertpapiername", ""),
+                                String.CASE_INSENSITIVE_ORDER))
+                .toList();
+    }
+
     public List<Map<String, String>> readInterpretedDepotUmsatz(LocalDate from, LocalDate to) {
         return readCsvFilesRecursive(workspace.interpretedDir(), "_umsaetze.csv").stream()
                 .flatMap(p -> readCsv(p).stream())
@@ -82,21 +105,59 @@ public class AnalysisService {
     }
 
     public List<Map<String, String>> readCsv(Path path) {
+        CsvTable table = readCsvTable(path);
+        if (table.error() != null) {
+            Map<String, String> err = new LinkedHashMap<>();
+            err.put("error", table.error());
+            return List.of(err);
+        }
+        return table.rows();
+    }
+
+    public CsvTable readCsvTable(Path path) {
         List<Map<String, String>> rows = new ArrayList<>();
-        if (!Files.exists(path)) return rows;
+        if (!Files.exists(path)) return new CsvTable(List.of(), rows, "Datei nicht gefunden.");
         CSVFormat fmt = CSVFormat.DEFAULT.builder().setDelimiter(';').setHeader().setSkipHeaderRecord(true).setTrim(true).build();
         try (Reader r = Files.newBufferedReader(path)) {
-            for (CSVRecord rec : fmt.parse(r)) {
-                Map<String, String> map = new LinkedHashMap<>();
-                for (String h : rec.toMap().keySet()) map.put(h, rec.get(h));
-                rows.add(map);
+            try (org.apache.commons.csv.CSVParser parser = fmt.parse(r)) {
+                List<String> headers = parser.getHeaderNames().stream()
+                        .map(h -> h.startsWith("\uFEFF") ? h.substring(1) : h)
+                        .toList();
+                if (headers.isEmpty()) return new CsvTable(List.of(), List.of(), "CSV-Datei enthält keinen Header.");
+                String bankColumn = headers.stream()
+                        .filter(header -> "bank".equalsIgnoreCase(header))
+                        .findFirst().orElse(null);
+                String bankFromPath = bankFromStagePath(path);
+                for (CSVRecord rec : parser) {
+                    Map<String, String> map = new LinkedHashMap<>();
+                    for (int i = 0; i < headers.size(); i++) {
+                        map.put(headers.get(i), i < rec.size() ? rec.get(i) : "");
+                    }
+                    if (bankColumn != null && map.getOrDefault(bankColumn, "").isBlank() && !bankFromPath.isBlank()) {
+                        map.put(bankColumn, bankFromPath);
+                    }
+                    rows.add(map);
+                }
+                return new CsvTable(headers, rows, null);
             }
         } catch (Exception e) {
-            Map<String, String> err = new LinkedHashMap<>();
-            err.put("error", "Konnte CSV nicht lesen: " + path.getFileName());
-            rows.add(err);
+            return new CsvTable(List.of(), List.of(),
+                    "CSV konnte nicht gelesen werden: " + e.getMessage());
         }
-        return rows;
+    }
+
+    public record CsvTable(List<String> headers, List<Map<String, String>> rows, String error) {}
+
+    private String bankFromStagePath(Path path) {
+        Path absolutePath = path.toAbsolutePath().normalize();
+        for (Path stageDir : List.of(workspace.interpretedDir(), workspace.convertedDir())) {
+            Path absoluteStageDir = stageDir.toAbsolutePath().normalize();
+            if (!absolutePath.startsWith(absoluteStageDir)) continue;
+            Path relativePath = absoluteStageDir.relativize(absolutePath);
+            if (relativePath.getNameCount() < 2) return "";
+            return relativePath.getName(0).toString().replace('_', ' ');
+        }
+        return "";
     }
 
     public Summary summarize() {
@@ -110,7 +171,7 @@ public class AnalysisService {
     public Summary summarize(LocalDate from, LocalDate to, String konto, String typ, String kategorie, String gegenpartei) {
         List<Map<String, String>> bookings = filterBookings(readInterpretedBookings(from, to), konto, typ, kategorie, gegenpartei);
         List<Map<String, String>> depotUms = filterBookings(readInterpretedDepotUmsatz(from, to), konto, typ, kategorie, gegenpartei); // REQ-AN-001
-        List<Map<String, String>> bestand = readInterpretedDepotBestand(); // stichtagsbezogen
+        List<Map<String, String>> bestand = currentDepotHoldings(); // letzter Bestand je Wertpapier/Konto
 
         double income = 0;
         double expenses = 0;
@@ -216,7 +277,7 @@ public class AnalysisService {
     }
 
     private double latestDepotValueForIban(String iban) {
-        return readInterpretedDepotBestand().stream()
+        return currentDepotHoldings().stream()
                 .filter(p -> iban.equals(p.getOrDefault("iban", "")))
                 .mapToDouble(p -> parseDouble(p.get("marktwert")))
                 .sum();
@@ -363,7 +424,7 @@ public class AnalysisService {
 
     public List<AccountForecast> accountForecasts() {
         List<Map<String, String>> bookings = readInterpretedBookings(null, null);
-        List<Map<String, String>> bestand = readInterpretedDepotBestand();
+        List<Map<String, String>> bestand = currentDepotHoldings();
         List<Map<String, String>> depotTransactions = readInterpretedDepotUmsatz(null, null);
         Map<String, List<Map<String, String>>> byAccount = bookings.stream()
                 .collect(Collectors.groupingBy(this::accountKey));

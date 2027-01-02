@@ -441,10 +441,10 @@ public class DashboardController {
         model.addAttribute("fileName", target.getFileName().toString());
         String lower = target.getFileName().toString().toLowerCase();
         if (lower.endsWith(".csv")) {
-            List<Map<String, String>> rows = analysisService.readCsv(target);
-            List<String> headers = rows.isEmpty() ? List.of() : List.copyOf(rows.get(0).keySet());
-            model.addAttribute("headers", headers);
-            model.addAttribute("rows", rows);
+            var table = analysisService.readCsvTable(target);
+            model.addAttribute("headers", table.headers());
+            model.addAttribute("rows", table.rows());
+            model.addAttribute("error", table.error());
             model.addAttribute("raw", null);
         } else {
             model.addAttribute("headers", List.of());
@@ -706,6 +706,10 @@ public class DashboardController {
                 .filter(r -> matchesFilter(r.get("kontotyp"), typ))
                 .filter(r -> matchesFilter(r.get("kategorie_haupt"), kategorie))
                 .filter(r -> matchesFilter(r.get("gegenpartei_normalisiert"), gegenpartei) || matchesFilter(r.get("gegenpartei_raw"), gegenpartei) || matchesFilter(r.get("wertpapiername"), gegenpartei))
+                .toList());
+        model.addAttribute("depotHoldings", analysisService.currentDepotHoldings().stream()
+                .filter(r -> matchesFilter(r.get("iban"), konto) || matchesFilter(r.get("kontoinhaber"), konto))
+                .filter(r -> matchesFilter(r.get("kontotyp"), typ))
                 .toList());
         model.addAttribute("ollama", ollamaService.status());
         model.addAttribute("cashflowChartSvg", chartSvgService.monthlyCashflowChart(analysisService.monthlyCashflow(period.from(), period.to(), konto, typ, kategorie, gegenpartei)));

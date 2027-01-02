@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import de.inffin.finance.model.AccountType;
 import de.inffin.finance.model.DocumentMetadata;
 import de.inffin.finance.util.FileUtil;
+import de.inffin.finance.util.HashUtil;
 import de.inffin.finance.util.NameNormalizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,6 +52,15 @@ public class MappingService {
         List<ProfileSummary> out = new ArrayList<>();
         ObjectNode root = readIndex();
         ArrayNode profiles = root.withArray("profiles");
+        int originalProfileCount = profiles.size();
+        List<String> obsoletePaths = consolidateCompatibleProfiles(profiles);
+        if (profiles.size() != originalProfileCount) {
+            saveIndex(root);
+            for (String path : obsoletePaths) {
+                try { Files.deleteIfExists(workspace.mappingsDir().resolve(path)); }
+                catch (IOException e) { log.warn("Zusammengeführtes Mapping konnte nicht entfernt werden: {}", path); }
+            }
+        }
         for (JsonNode p : profiles) {
             out.add(toSummary(p));
         }
@@ -195,16 +205,54 @@ public class MappingService {
         ObjectNode root = readIndex();
         ArrayNode profiles = root.withArray("profiles");
         String baseId = makeId(normBank, typeLabel);
+        String layoutSignature = layoutSignature(pdfText);
+        String lower = safeLower(pdfText);
+        String dateFormat = "yyyy-MM-dd|dd.MM.yyyy|dd.MM.yy";
+        ObjectNode learnedBookingSection = mapper.createObjectNode();
+        learnedBookingSection.put("start", "---BUCHUNGEN---");
+        learnedBookingSection.put("end", "---ENDE---");
+        ObjectNode learnedFields = mapper.createObjectNode();
+        putFieldMapping(learnedFields, "bank", detectLabelForValue(pdfText, normBank, "Bank", "Institut", "Kreditinstitut"));
+        putFieldMapping(learnedFields, "type", detectLabelForValue(pdfText, typeLabel, "Kontotyp", "Kontoart", "Typ"));
+        putFieldMapping(learnedFields, "iban", detectLabelForValue(pdfText, normIban, "IBAN"));
+        putFieldMapping(learnedFields, "accountHolder", detectLabelForValue(pdfText, normHolder, "Kontoinhaber", "Inhaber", "Name"));
+        String dateValue = statementDate != null ? statementDate.toString() : "";
+        putFieldMapping(learnedFields, "statementDate", detectLabelForValue(pdfText, dateValue, "Erstellt am", "Erstellungsdatum", "Kontoauszug vom", "Datum"));
+
         String id = baseId;
         ObjectNode existing = null;
+        List<String> duplicateProfilePaths = new ArrayList<>();
+        List<String> duplicateProfileIds = new ArrayList<>();
+        boolean bankHasProfiles = false;
         for (JsonNode n : profiles) {
-            if (n.isObject() && id.equals(n.path("id").asText())) { existing = (ObjectNode) n; break; }
+            if (!n.isObject() || !normBank.equalsIgnoreCase(n.path("bank").asText(""))) continue;
+            bankHasProfiles = true;
+            ObjectNode candidate = (ObjectNode) n;
+            ObjectNode full = loadFullProfile(candidate);
+            if (sameLearnedFormat(full, learnedFields, layoutSignature)) {
+                if (existing == null || baseId.equals(candidate.path("id").asText())) {
+                    if (existing != null) {
+                        duplicateProfilePaths.add(existing.path("path").asText(""));
+                        duplicateProfileIds.add(existing.path("id").asText(""));
+                        mergeProfileStats(candidate, existing);
+                    }
+                    existing = candidate;
+                    id = candidate.path("id").asText(baseId);
+                } else {
+                    duplicateProfilePaths.add(candidate.path("path").asText(""));
+                    duplicateProfileIds.add(candidate.path("id").asText(""));
+                    mergeProfileStats(existing, candidate);
+                }
+            }
         }
-        if ("variant".equalsIgnoreCase(learnMode) && existing != null) {
-            int suffix = 2;
-            while (indexContains(profiles, baseId + "-var" + suffix)) suffix++;
-            id = baseId + "-var" + suffix;
-            existing = null;
+        if (existing == null && bankHasProfiles) {
+            if (!indexContains(profiles, baseId)) {
+                id = baseId;
+            } else {
+                int suffix = 2;
+                while (indexContains(profiles, baseId + "-var" + suffix)) suffix++;
+                id = baseId + "-var" + suffix;
+            }
         }
 
         int version = existing == null ? 1 : existing.path("version").asInt(1) + 1;
@@ -219,32 +267,23 @@ public class MappingService {
         profile.put("active", existing == null || existing.path("active").asBoolean(true));
         profile.put("last_updated", Instant.now().toString());
         profile.put("path", profileFileName);
+        profile.put("layoutSignature", layoutSignature);
 
         ObjectNode detection = profile.putObject("detection");
         ArrayNode containsAll = detection.putArray("containsAll");
         // detection markers: bank + type label + marker labels present in text
         if (!normBank.isBlank()) containsAll.add(normBank);
         if (!typeLabel.isBlank()) containsAll.add("Kontotyp");
-        // add a second anchor from labels we can detect
-        String lower = safeLower(pdfText);
         if (lower.contains("iban")) containsAll.add("IBAN");
         if (lower.contains("erstellt")) containsAll.add("Erstellt");
         ArrayNode containsAny = detection.putArray("containsAny");
         if (!normBank.isBlank()) containsAny.add(normBank);
         if (!typeLabel.isBlank()) containsAny.add(typeLabel);
 
-        ObjectNode fields = profile.putObject("fields");
-        putFieldMapping(fields, "bank", detectLabelForValue(pdfText, normBank, "Bank", "Institut", "Kreditinstitut"));
-        putFieldMapping(fields, "type", detectLabelForValue(pdfText, typeLabel, "Kontotyp", "Kontoart", "Typ"));
-        putFieldMapping(fields, "iban", detectLabelForValue(pdfText, normIban, "IBAN"));
-        putFieldMapping(fields, "accountHolder", detectLabelForValue(pdfText, normHolder, "Kontoinhaber", "Inhaber", "Name"));
-        String dateValue = statementDate != null ? statementDate.toString() : "";
-        putFieldMapping(fields, "statementDate", detectLabelForValue(pdfText, dateValue, "Erstellt am", "Erstellungsdatum", "Kontoauszug vom", "Datum"));
+        profile.set("fields", learnedFields);
 
-        profile.put("dateFormat", "yyyy-MM-dd|dd.MM.yyyy|dd.MM.yy");
-        ObjectNode section = profile.putObject("bookingSection");
-        section.put("start", "---BUCHUNGEN---");
-        section.put("end", "---ENDE---");
+        profile.put("dateFormat", dateFormat);
+        profile.set("bookingSection", learnedBookingSection);
         profile.put("notes", "Automatisch gelernt/aktualisiert aus Nutzerbest��tigung.");
 
         // persist profile file
@@ -258,12 +297,17 @@ public class MappingService {
         }
 
         // update index
+        for (int i = profiles.size() - 1; i >= 0; i--) {
+            JsonNode entry = profiles.get(i);
+            if (entry.isObject() && duplicateProfileIds.contains(entry.path("id").asText())) {
+                profiles.remove(i);
+            }
+        }
         if (existing != null) {
-            // replace existing entry
             for (int i = 0; i < profiles.size(); i++) {
                 JsonNode n = profiles.get(i);
                 if (n.isObject() && id.equals(n.path("id").asText())) {
-                    if (n.has("stats")) profile.set("stats", n.get("stats").deepCopy());
+                    if (n.has("stats") && !profile.has("stats")) profile.set("stats", n.get("stats").deepCopy());
                     profiles.set(i, indexEntryFromProfile(profile));
                     existing = null;
                     break;
@@ -276,7 +320,14 @@ public class MappingService {
             profiles.add(indexEntryFromProfile(profile));
         }
         saveIndex(root);
-        logApplication(id, version, "LEARNED", "Profil aus Kl��rung/Bestaetigung gespeichert");
+        for (String duplicatePath : duplicateProfilePaths) {
+            if (!duplicatePath.isBlank() && !duplicatePath.equals(profileFileName)
+                    && !profilesContainPath(profiles, duplicatePath)) {
+                try { Files.deleteIfExists(workspace.mappingsDir().resolve(duplicatePath)); }
+                catch (IOException e) { log.warn("Zusammengeführtes Mapping konnte nicht entfernt werden: {}", duplicatePath); }
+            }
+        }
+        logApplication(id, version, "LEARNED", "Profil aus Klaerung/Bestaetigung gespeichert");
         return toSummary(indexEntryFromProfile(profile));
     }
 
@@ -372,6 +423,119 @@ public class MappingService {
     private boolean indexContains(ArrayNode profiles, String id) {
         for (JsonNode n : profiles) if (n.isObject() && id.equals(n.path("id").asText())) return true;
         return false;
+    }
+
+    private boolean profilesContainPath(ArrayNode profiles, String path) {
+        for (JsonNode profile : profiles) {
+            if (profile.path("path").asText("").equals(path)) return true;
+        }
+        return false;
+    }
+
+    private boolean sameLearnedFormat(ObjectNode profile, ObjectNode learnedFields, String signature) {
+        String storedSignature = profile.path("layoutSignature").asText("");
+        if (!signature.isBlank() || !storedSignature.isBlank()) {
+            return !signature.isBlank() && signature.equals(storedSignature)
+                    && profile.path("fields").equals(learnedFields);
+        }
+        return profile.path("fields").equals(learnedFields)
+                && "yyyy-MM-dd|dd.MM.yyyy|dd.MM.yy".equals(profile.path("dateFormat").asText(""))
+                && profile.path("bookingSection").path("start").asText("---BUCHUNGEN---").equals("---BUCHUNGEN---")
+                && profile.path("bookingSection").path("end").asText("---ENDE---").equals("---ENDE---");
+    }
+
+    private List<String> consolidateCompatibleProfiles(ArrayNode profiles) {
+        List<String> obsoletePaths = new ArrayList<>();
+        for (int i = 0; i < profiles.size(); i++) {
+            JsonNode firstNode = profiles.get(i);
+            if (!firstNode.isObject()) continue;
+            ObjectNode first = (ObjectNode) firstNode;
+            ObjectNode firstFull = loadFullProfile(first);
+            for (int j = profiles.size() - 1; j > i; j--) {
+                JsonNode nextNode = profiles.get(j);
+                if (!nextNode.isObject()) continue;
+                ObjectNode next = (ObjectNode) nextNode;
+                if (!first.path("bank").asText("").equalsIgnoreCase(next.path("bank").asText(""))) continue;
+                ObjectNode nextFull = loadFullProfile(next);
+                if (!samePersistedFormat(firstFull, nextFull)) continue;
+                if (!first.path("active").asBoolean(true) && next.path("active").asBoolean(true)) {
+                    first.put("active", true);
+                    firstFull.put("active", true);
+                }
+                mergeProfileStats(first, next);
+                String duplicatePath = next.path("path").asText("");
+                if (!duplicatePath.isBlank() && !duplicatePath.equals(first.path("path").asText(""))) {
+                    obsoletePaths.add(duplicatePath);
+                }
+                profiles.remove(j);
+            }
+        }
+        if (!obsoletePaths.isEmpty()) {
+            for (int i = 0; i < profiles.size(); i++) {
+                if (!profiles.get(i).isObject()) continue;
+                ObjectNode entry = (ObjectNode) profiles.get(i);
+                ObjectNode full = loadFullProfile(entry);
+                if (!full.path("active").asBoolean(true) && entry.path("active").asBoolean(true)) {
+                    updateProfileFileActive(entry.path("id").asText(), true);
+                }
+            }
+        }
+        return obsoletePaths;
+    }
+
+    private boolean samePersistedFormat(ObjectNode first, ObjectNode second) {
+        String firstSignature = first.path("layoutSignature").asText("");
+        String secondSignature = second.path("layoutSignature").asText("");
+        if (!firstSignature.isBlank() || !secondSignature.isBlank()) {
+            return !firstSignature.isBlank() && firstSignature.equals(secondSignature)
+                    && first.path("fields").equals(second.path("fields"));
+        }
+        return first.path("fields").equals(second.path("fields"))
+                && first.path("dateFormat").equals(second.path("dateFormat"))
+                && first.path("bookingSection").equals(second.path("bookingSection"));
+    }
+
+    private String layoutSignature(String text) {
+        if (text == null || text.isBlank()) return "";
+        List<String> markers = new ArrayList<>();
+        List<String> headerTerms = List.of(
+                "buchungsdatum", "wertstellungsdatum", "wertstellung", "beschreibung", "gegenkonto",
+                "gegenkontoname", "gegenkontoiban", "betrag", "richtung", "saldo", "referenz",
+                "valutadatum", "isin", "wertpapiername", "stueckzahl", "stückzahl", "kurs",
+                "kursdatum", "marktwert", "umsatzart", "gebuehren", "gebühren", "steuern",
+                "waehrung", "währung", "bestand", "umsatz", "buchung"
+        );
+        for (String line : text.split("\\R")) {
+            String normalized = line.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}_-]+", "");
+            if (normalized.startsWith("---") && normalized.endsWith("---")) {
+                markers.add(normalized);
+                continue;
+            }
+            List<String> found = new ArrayList<>();
+            for (String term : headerTerms) {
+                if (normalized.contains(term)) found.add(term);
+            }
+            if (found.size() >= 2) markers.add(String.join(",", found));
+        }
+        return markers.isEmpty() ? "" : HashUtil.sha256(String.join("|", markers));
+    }
+
+    private void mergeProfileStats(ObjectNode target, ObjectNode duplicate) {
+        JsonNode targetStats = target.path("stats");
+        JsonNode duplicateStats = duplicate.path("stats");
+        if (!targetStats.isObject() && !duplicateStats.isObject()) return;
+        ObjectNode merged = targetStats.isObject() ? (ObjectNode) targetStats.deepCopy() : mapper.createObjectNode();
+        if (duplicateStats.isObject()) {
+            duplicateStats.fields().forEachRemaining(field -> {
+                JsonNode old = merged.get(field.getKey());
+                if (field.getValue().isNumber()) {
+                    merged.put(field.getKey(), field.getValue().asInt() + (old != null ? old.asInt() : 0));
+                } else if (old == null) {
+                    merged.set(field.getKey(), field.getValue().deepCopy());
+                }
+            });
+        }
+        target.set("stats", merged);
     }
 
     private ProfileSummary toSummary(JsonNode p) {

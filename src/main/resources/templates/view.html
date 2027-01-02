@@ -41,7 +41,8 @@
             <tr th:each="row : ${rows}">
                 <td th:each="h : ${headers}" th:text="${row[h]}"></td>
             </tr>
-            <tr th:if="${#lists.isEmpty(rows)}"><td>Keine Zeilen.</td></tr>
+            <tr th:if="${#lists.isEmpty(rows) and !#lists.isEmpty(headers)}"><td th:colspan="${#lists.size(headers)}" class="muted">CSV enthält den Header, aber noch keine Datensätze.</td></tr>
+            <tr th:if="${#lists.isEmpty(headers) and error == null}"><td class="muted">Keine CSV-Spalten gefunden.</td></tr>
             </tbody>
         </table>
     </div>

@@ -294,6 +294,29 @@
     </div>
 
     <div class="card" style="margin-top:16px;">
+        <h3>Depotbestand (letzter erkannter Stichtag)</h3>
+        <p class="small muted">Je Konto und Wertpapier wird der neueste erkannte Bestand angezeigt; der Zeitraumfilter gilt nicht für Stichtagsbestände.</p>
+        <div class="scroll">
+            <table>
+                <thead><tr><th>Bank</th><th>IBAN</th><th>Stichtag</th><th>ISIN</th><th>Wertpapier</th><th class="num">Stückzahl</th><th class="num">Kurs</th><th class="num">Marktwert</th></tr></thead>
+                <tbody>
+                <tr th:each="p : ${depotHoldings}">
+                    <td th:text="${p['bank']}"></td>
+                    <td th:text="${p['iban']}"></td>
+                    <td th:text="${p['stichtag']}"></td>
+                    <td th:text="${p['isin']}"></td>
+                    <td th:text="${p['wertpapiername']}"></td>
+                    <td class="num" th:text="${p['stueckzahl']}"></td>
+                    <td class="num" th:text="${p['kurs']}"></td>
+                    <td class="num" th:text="${p['marktwert']}"></td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(depotHoldings)}"><td colspan="8" class="muted">Keine Depotbestände erkannt. Bitte Converted/Interpreted-Status und die CSV-Quelldatei prüfen.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
         <h3>Depot-Umsätze (gefiltert)</h3>
         <p class="small muted">Umsatzbasierte Auswertung nach Buchungsdatum im gewählten Zeitraum (REQ-AN-001); Dividenden/Zinsen zählen zu den Kapitalerträgen.</p>
         <div class="scroll">

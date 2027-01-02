@@ -673,8 +673,21 @@ public class PipelineService {
         String baseName = stripExt(sortedPdf.getFileName().toString());
         String text = pdfTextExtractor.extractText(sortedPdf);
         DocumentMetadata meta = metadataExtractor.extract(text, sortedPdf.getFileName().toString());
+        String bank = n(meta.bank());
+        if (bank.isBlank()) bank = bankFromSortedPath(relative);
+        if (!bank.equals(n(meta.bank()))) {
+            meta = new DocumentMetadata(bank, meta.type(), meta.iban(), meta.accountHolder(),
+                    meta.statementDate(), meta.sourceFileName(), meta.confidenceNote());
+        }
         AccountType sortedType = inferTypeFromPath(sortedPdf);
         AccountType type = sortedType != null ? sortedType : meta.type();
+        boolean depotHoldingsEvidence = hasDepotHoldingsEvidence(text);
+        if (type != AccountType.DEPOT && depotHoldingsEvidence) {
+            statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "WARN",
+                    "Depot-Bestandsdaten im Dokument erkannt; Depot-Extraktion wird zusätzlich ausgeführt.",
+                    rel(sortedPdf)));
+            type = AccountType.DEPOT;
+        }
         if (type == null) type = AccountType.GIRO;
         if (sortedType != null && meta.type() != null && sortedType != meta.type()) {
             statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "WARN",
@@ -686,9 +699,11 @@ public class PipelineService {
         if (type == AccountType.DEPOT) {
             Path best = outDir.resolve(baseName + "_bestaende.csv");
             Path ums = outDir.resolve(baseName + "_umsaetze.csv");
+            Path bookings = outDir.resolve(baseName + ".csv");
             boolean needBest = !Files.exists(best);
             boolean needUms = !Files.exists(ums);
-            if (!needBest && !needUms) return false;
+            boolean needBookings = hasAccountBalanceHistoryEvidence(text) && !Files.exists(bookings);
+            if (!needBest && !needUms && !needBookings) return false;
             String hints = mappingService.getConversionHints(n(meta.bank()), type.label());
             OllamaService.ConversionExtraction llm = ollamaService.extractDepotFromDocument(text, sortedPdf.getFileName().toString(),
                     n(meta.bank()), type.label(), n(meta.iban()), n(meta.accountHolder()), fmtDate(meta.statementDate()), hints);
@@ -702,13 +717,14 @@ public class PipelineService {
                     FileUtil.writeAtomically(ums, renderDepotUmsaetze(meta, sortedPdf, llm.rows2(), type));
                     statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Umsätze CSV per Ollama erzeugt (" + llm.rows2().size() + " Zeilen)", rel(ums)));
                 }
+                if (needBookings) convertAccountBalanceHistory(meta, sortedPdf, text, bookings);
                 clearConversionClarification(relative);
                 return true;
             }
             // Ollama fehlgeschlagen -> deterministischer Fallback + Retry-Marker
             ParsedDepot depot = parseDepot(text);
             boolean detHas = !depot.positions().isEmpty() || !depot.transactions().isEmpty();
-            if (!detHas) {
+            if (!detHas && !depotHoldingsEvidence) {
                 // Typ-Fallback: als Depot erkannt, aber keine Depotdaten; evtl. Giro-Buchungsauszug falsch einsortiert
                 List<Map<String, String>> bookingRows = parseBookings(text);
                 if (!bookingRows.isEmpty()) {
@@ -734,7 +750,8 @@ public class PipelineService {
                 FileUtil.writeAtomically(ums, renderDepotUmsaetze(meta, sortedPdf, depot.transactions(), type));
                 statusStore.add(new StageStatus("Stufe3", sortedPdf.getFileName().toString(), "OK", "Depot-Umsätze CSV per Fallback erzeugt (" + depot.transactions().size() + " Zeilen)", rel(ums)));
             }
-            return needBest || needUms;
+            if (needBookings) convertAccountBalanceHistory(meta, sortedPdf, text, bookings);
+            return needBest || needUms || needBookings;
         } else {
             Path out = outDir.resolve(baseName + ".csv");
             if (Files.exists(out)) return false;
@@ -761,6 +778,48 @@ public class PipelineService {
             FileUtil.writeAtomically(out, renderBookingCsv(meta, sortedPdf, rows, type));
             return true;
         }
+    }
+
+    private void convertAccountBalanceHistory(DocumentMetadata meta, Path source, String text, Path output)
+            throws IOException {
+        AccountType cashAccountType = AccountType.VERRECHNUNGSKONTO;
+        String hints = mappingService.getConversionHints(n(meta.bank()), cashAccountType.label());
+        OllamaService.ConversionExtraction extraction = ollamaService.extractBookingsFromDocument(text,
+                source.getFileName().toString(), n(meta.bank()), cashAccountType.label(), n(meta.iban()),
+                n(meta.accountHolder()), fmtDate(meta.statementDate()), hints);
+        List<Map<String, String>> rows = extraction.ok() ? extraction.rows() : List.of();
+        if (rows.isEmpty()) rows = parseBookings(text);
+        if (rows.isEmpty()) {
+            statusStore.add(new StageStatus("Stufe3", source.getFileName().toString(), "WARN",
+                    "Kein separater Kontosaldo-Verlauf im Depotauszug erkannt.", rel(source)));
+            return;
+        }
+        FileUtil.writeAtomically(output, renderBookingCsv(meta, source, rows, cashAccountType));
+        statusStore.add(new StageStatus("Stufe3", source.getFileName().toString(), "OK",
+                "Verrechnungskonto-Buchungen mit Salden erzeugt (" + rows.size() + " Zeilen)", rel(output)));
+    }
+
+    private boolean hasDepotHoldingsEvidence(String text) {
+        if (text == null || text.isBlank()) return false;
+        String compact = text.toUpperCase(Locale.ROOT).replaceAll("\\s+", "");
+        boolean hasIsin = compact.matches("(?s).*\\b[A-Z]{2}[A-Z0-9]{10}\\b.*");
+        String lower = text.toLowerCase(Locale.ROOT);
+        boolean hasHoldingTerms = lower.contains("marktwert") || lower.contains("wertpapier")
+                || lower.contains("stückzahl") || lower.contains("stueckzahl")
+                || lower.contains("---bestaende---") || lower.contains("depotbestand");
+        boolean hasHoldingsSection = lower.contains("---bestaende---") || lower.contains("depotbestand");
+        return hasHoldingTerms && (hasIsin || hasHoldingsSection
+                || (lower.contains("isin") && lower.contains("marktwert")
+                && (lower.contains("stückzahl") || lower.contains("stueckzahl"))));
+    }
+
+    private boolean hasAccountBalanceHistoryEvidence(String text) {
+        if (text == null || text.isBlank()) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
+        boolean hasBalance = lower.contains("saldo") || lower.contains("kontostand");
+        boolean hasMovements = lower.contains("---buchungen---") || lower.contains("buchungsdatum")
+                || lower.contains("buchungstag") || lower.contains("kontobewegung");
+        return hasBalance && hasMovements;
     }
 
     private String renderBookingCsv(DocumentMetadata meta, Path source, List<Map<String, String>> rows, AccountType type) throws IOException {
@@ -874,7 +933,8 @@ public class PipelineService {
             String[] cols = splitSemi(t);
             Map<String, String> row = new LinkedHashMap<>();
             for (int i = 0; i < header.length && i < cols.length; i++) {
-                row.put(normalizeKey(header[i]), cols[i].trim());
+                String value = cols[i].trim();
+                row.put(canonicalBookingKey(header[i], value), value);
             }
             row.put("raw", t);
             rows.add(row);
@@ -966,7 +1026,7 @@ public class PipelineService {
                 String year = d != null ? String.valueOf(d.getYear()) : "";
                 String rawDesc = get(r, "beschreibung");
                 String cpRaw = get(r, "gegenkonto_name");
-                String cpNorm = normalizeParty(firstNonBlank(cpRaw, rawDesc));
+                String cpNorm = normalizeParty(cpRaw);
                 String amountStr = get(r, "betrag");
                 String direction = get(r, "betrag_richtung");
                 Double amount = parseAmount(amountStr);
@@ -1241,6 +1301,24 @@ public class PipelineService {
         Path relative = sortedDir.relativize(source);
         // Sorted/<Bank>/<Typ>/<IBAN>_<Kontoinhaber>/<Datei>; ancestor names and filenames are not type evidence.
         return relative.getNameCount() >= 2 ? AccountType.fromLabel(relative.getName(1).toString()) : null;
+    }
+
+    private String bankFromSortedPath(Path relative) {
+        return relative.getNameCount() > 0
+                ? relative.getName(0).toString().replace('_', ' ')
+                : "";
+    }
+
+    private String canonicalBookingKey(String header, String value) {
+        String key = normalizeKey(header);
+        if ("gegenkontoname".equals(key)) return "gegenkonto_name";
+        if ("gegenkontoiban".equals(key)) return "gegenkonto_iban";
+        if ("gegenkonto".equals(key)) {
+            String compact = value == null ? "" : value.replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+            return compact.matches("[A-Z]{2}\\d{2}[A-Z0-9]{10,30}")
+                    ? "gegenkonto_iban" : "gegenkonto_name";
+        }
+        return key;
     }
 
     private String extension(String name) {
